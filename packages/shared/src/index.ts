@@ -184,6 +184,11 @@ export type ClientSocketMessage =
     }
   | ClientChatMessage;
 
+export type EntityDespawnMessage = {
+  type: "entityDespawn";
+  entityId: string;
+};
+
 export type ServerSocketMessage =
   | {
       type: "welcome";
@@ -202,6 +207,7 @@ export type ServerSocketMessage =
       type: "error";
       message: string;
     }
+  | EntityDespawnMessage
   | ServerChatMessage;
 
 export const PLAYER_SPEED = 6;

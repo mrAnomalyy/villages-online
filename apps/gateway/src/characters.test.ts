@@ -169,6 +169,30 @@ describe("Characters API (/api/characters)", () => {
       expect(data.error).toContain("appearance");
     });
 
+    it("returns 400 when lastPosition coordinates are non-finite or non-numeric", async () => {
+      const invalidPayloads = [
+        { name: "Hero", lastPosition: { x: "10", y: 1, z: 2 } },
+        { name: "Hero", lastPosition: { x: null, y: 1, z: 2 } },
+        { name: "Hero", lastPosition: { x: 1, y: 2 } },
+        { name: "Hero", last_position: { x: 1, y: "NaN", z: 2 } },
+      ];
+
+      for (const payload of invalidPayloads) {
+        const res = await fetch(baseUrl, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${validToken}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(payload),
+        });
+
+        expect(res.status).toBe(400);
+        const data = (await res.json()) as { error: string };
+        expect(data.error).toContain("finite numbers");
+      }
+    });
+
     it("returns 400 when lastPosition is invalid", async () => {
       const res = await fetch(baseUrl, {
         method: "POST",
@@ -245,7 +269,8 @@ describe("Characters API (/api/characters)", () => {
         }
         if (
           typeof sql === "string" &&
-          sql.includes("SELECT id, account_token_hash FROM characters")
+          sql.includes("SELECT id, account_token_hash") &&
+          sql.includes("FROM characters")
         ) {
           return {
             rowCount: 1,
@@ -302,7 +327,8 @@ describe("Characters API (/api/characters)", () => {
         }
         if (
           typeof sql === "string" &&
-          sql.includes("SELECT id, account_token_hash FROM characters")
+          sql.includes("SELECT id, account_token_hash") &&
+          sql.includes("FROM characters")
         ) {
           return {
             rowCount: 1,
@@ -327,6 +353,121 @@ describe("Characters API (/api/characters)", () => {
       expect(res.status).toBe(403);
       const data = (await res.json()) as { error: string };
       expect(data.error).toContain("Forbidden");
+    });
+
+    it("returns 404 and does not insert when an explicit id does not exist", async () => {
+      mockQuery.mockImplementation(async (sql: string) => {
+        if (typeof sql === "string" && sql.includes("FROM players")) {
+          return { rowCount: 1, rows: [{ id: "p1", nickname: "PlayerOne" }] };
+        }
+        if (
+          typeof sql === "string" &&
+          sql.includes("SELECT id, account_token_hash") &&
+          sql.includes("FROM characters")
+        ) {
+          return { rowCount: 0, rows: [] };
+        }
+        if (typeof sql === "string" && sql.includes("INSERT INTO characters")) {
+          throw new Error("Should not insert when explicit id is unknown");
+        }
+        return { rowCount: 0, rows: [] };
+      });
+
+      const res = await fetch(baseUrl, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${validToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          id: "client-forged-id",
+          name: "Ghost Hero",
+        }),
+      });
+
+      expect(res.status).toBe(404);
+      const data = (await res.json()) as { error: string };
+      expect(data.error).toContain("not found");
+    });
+
+    it("returns 409 when updating a character bound to a different realm", async () => {
+      const charId = "char-alpha-1";
+      mockQuery.mockImplementation(async (sql: string) => {
+        if (typeof sql === "string" && sql.includes("FROM players")) {
+          return { rowCount: 1, rows: [{ id: "p1", nickname: "PlayerOne" }] };
+        }
+        if (
+          typeof sql === "string" &&
+          sql.includes("SELECT id, account_token_hash") &&
+          sql.includes("FROM characters")
+        ) {
+          return {
+            rowCount: 1,
+            rows: [{ id: charId, account_token_hash: validTokenHash, realm_id: "alpha" }],
+          };
+        }
+        return { rowCount: 0, rows: [] };
+      });
+
+      const res = await fetch(baseUrl, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${validToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          id: charId,
+          name: "Moved Hero",
+          realmId: "beta",
+        }),
+      });
+
+      expect(res.status).toBe(409);
+      const data = (await res.json()) as { error: string };
+      expect(data.error).toContain("different realm");
+    });
+
+    it("generates a server UUID when creating a character without an id", async () => {
+      mockQuery.mockImplementation(async (sql: string, params: unknown[]) => {
+        if (typeof sql === "string" && sql.includes("FROM players")) {
+          return { rowCount: 1, rows: [{ id: "p1", nickname: "PlayerOne" }] };
+        }
+        if (typeof sql === "string" && sql.includes("INSERT INTO characters")) {
+          return {
+            rowCount: 1,
+            rows: [
+              {
+                id: params[0],
+                name: params[2],
+                realm_id: params[11] ?? null,
+                appearance: JSON.parse(params[3] as string),
+                last_position: params[4] ? JSON.parse(params[4] as string) : null,
+                created_at: new Date().toISOString(),
+                updated_at: new Date().toISOString(),
+              },
+            ],
+          };
+        }
+        return { rowCount: 0, rows: [] };
+      });
+
+      const res = await fetch(baseUrl, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${validToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          name: "Server UUID Hero",
+          appearance: { bodyType: "female" },
+        }),
+      });
+
+      expect(res.status).toBe(201);
+      const data = (await res.json()) as { characterId: string };
+      expect(data.characterId).toMatch(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+      );
     });
   });
 

@@ -91,14 +91,17 @@ export async function createCharacter(
 export async function requestJoinTicket(
   realmId: string,
   playerId: string,
-  token: string
+  token: string,
+  characterId?: string
 ): Promise<RealmJoinTicket> {
   const response = await fetch(`${gatewayUrl}/realms/${realmId}/join`, {
     method: "POST",
     headers: {
+      "Content-Type": "application/json",
       "x-player-id": playerId,
       "x-player-token": token,
     },
+    body: JSON.stringify(characterId ? { characterId } : {}),
   });
 
   if (!response.ok) {
@@ -131,6 +134,7 @@ export async function saveCharacterCustomization(
     id?: string;
     name?: string;
     nickname?: string;
+    realmId?: string;
     appearance: CharacterAppearance;
     lastPosition?: Vector3Like | null;
   }

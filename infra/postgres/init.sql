@@ -1,3 +1,4 @@
+-- Guest player accounts authenticated via SHA-256 hashed browser tokens.
 CREATE TABLE IF NOT EXISTS players (
   id UUID PRIMARY KEY,
   nickname TEXT NOT NULL UNIQUE,
@@ -6,6 +7,7 @@ CREATE TABLE IF NOT EXISTS players (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+-- Authoritative realm registry (seeded at gateway boot via ensureRealmRows).
 CREATE TABLE IF NOT EXISTS realms (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
@@ -16,6 +18,7 @@ CREATE TABLE IF NOT EXISTS realms (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+-- Cloud-persisted MapAsset JSON payloads created or edited in the 3D Map Editor.
 CREATE TABLE IF NOT EXISTS world_maps (
   id VARCHAR(64) PRIMARY KEY,
   name VARCHAR(128) NOT NULL,
@@ -25,6 +28,10 @@ CREATE TABLE IF NOT EXISTS world_maps (
   updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 
+-- Character roster & customization profiles.
+-- Generalized from the earlier single-hero-per-(player_id, realm_id) table so an account
+-- (identified by player_id / account_token_hash) can store multiple named heroes, appearance
+-- JSONB customizations, and last_position snapshots per realm.
 CREATE TABLE IF NOT EXISTS characters (
   id VARCHAR(64) PRIMARY KEY,
   player_id UUID REFERENCES players(id) ON DELETE CASCADE,
@@ -43,7 +50,8 @@ CREATE TABLE IF NOT EXISTS characters (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- Safe migration statements for existing databases
+-- Idempotent column migrations for pre-existing local/CI databases created before PR #9.
+-- Adds profile/customization columns safely without dropping existing character rows.
 ALTER TABLE characters ADD COLUMN IF NOT EXISTS player_id UUID REFERENCES players(id) ON DELETE CASCADE;
 ALTER TABLE characters ADD COLUMN IF NOT EXISTS realm_id TEXT REFERENCES realms(id) ON DELETE CASCADE;
 ALTER TABLE characters ADD COLUMN IF NOT EXISTS nickname_snapshot TEXT;
@@ -82,4 +90,3 @@ CREATE INDEX IF NOT EXISTS idx_world_maps_owner_id ON world_maps(owner_id);
 CREATE INDEX IF NOT EXISTS idx_characters_account_token_hash ON characters(account_token_hash);
 CREATE INDEX IF NOT EXISTS idx_characters_player_id ON characters(player_id);
 CREATE INDEX IF NOT EXISTS idx_characters_realm_id ON characters(realm_id);
-

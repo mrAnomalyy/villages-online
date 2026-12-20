@@ -1,4 +1,5 @@
 import type { MapAsset, MapNpcDefinition, NpcBehavior, Vector3Like } from "@villages/shared";
+import { SURFACE_MATERIAL_GRASS } from "@villages/shared";
 import {
   cloneMapAsset,
   computeMapBounds,
@@ -8,7 +9,7 @@ import {
   getChunkSampleStep,
 } from "./map";
 
-type WorldBrushTarget = {
+export type WorldBrushTarget = {
   worldX: number;
   worldZ: number;
   radius: number;
@@ -34,16 +35,17 @@ function brushIntersectsChunk(
   return Math.hypot(nearestX - worldX, nearestZ - worldZ) <= radius;
 }
 
+type ChunkCellSample = {
+  worldX: number;
+  worldZ: number;
+  distance: number;
+};
+
 function mapChunkCells(
   map: MapAsset,
   target: WorldBrushTarget,
-  update: (
-    value: number | boolean,
-    row: number,
-    column: number,
-    chunk: MapAsset["chunks"][number]
-  ) => number | boolean,
-  key: "heights" | "water"
+  update: (value: number | boolean, sample: ChunkCellSample) => number | boolean,
+  key: "heights" | "water" | "surface"
 ): MapAsset {
   const next = cloneMapAsset(map);
   for (const chunk of next.chunks) {
@@ -72,6 +74,12 @@ function mapChunkCells(
       resolution - 1
     );
 
+    if (key === "surface" && !chunk.surface) {
+      chunk.surface = Array.from({ length: resolution }, () =>
+        Array.from({ length: resolution }, () => SURFACE_MATERIAL_GRASS)
+      );
+    }
+
     for (let row = minRow; row <= maxRow; row += 1) {
       for (let column = minColumn; column <= maxColumn; column += 1) {
         const sampleWorldX = chunkOriginX + (column + 0.5) * cellSize;
@@ -80,20 +88,17 @@ function mapChunkCells(
         if (distance > target.radius) {
           continue;
         }
+        const sample: ChunkCellSample = {
+          worldX: sampleWorldX,
+          worldZ: sampleWorldZ,
+          distance,
+        };
         if (key === "heights") {
-          chunk.heights[row][column] = update(
-            chunk.heights[row][column],
-            row,
-            column,
-            chunk
-          ) as number;
-        } else {
-          chunk.water[row][column] = update(
-            chunk.water[row][column],
-            row,
-            column,
-            chunk
-          ) as boolean;
+          chunk.heights[row][column] = update(chunk.heights[row][column], sample) as number;
+        } else if (key === "water") {
+          chunk.water[row][column] = update(chunk.water[row][column], sample) as boolean;
+        } else if (key === "surface") {
+          chunk.surface![row][column] = update(chunk.surface![row][column], sample) as number;
         }
       }
     }
@@ -193,6 +198,67 @@ export function sculptTerrain(
 
 export function paintWater(map: MapAsset, target: WorldBrushTarget & { value: boolean }): MapAsset {
   return mapChunkCells(map, target, () => target.value, "water");
+}
+
+/**
+ * Computes the per-cell application probability for surface painting.
+ *
+ * Each terrain cell stores a single discrete integer `SurfaceMaterialId` rather than continuous
+ * multi-layer blend weights, so `opacity` and `hardness` cannot alpha-blend materials directly.
+ * Instead, they drive probabilistic stippling: cells within the inner core
+ * (`normalizedDistance <= hardness`) receive full `opacity`, while cells in the outer rim
+ * linearly fall off to 0 at the brush boundary.
+ */
+function computeSurfaceBrushProbability(
+  distance: number,
+  radius: number,
+  opacity: number,
+  hardness: number
+): number {
+  const normalizedDistance = radius > 0 ? distance / radius : 0;
+  let falloff = 1;
+  if (normalizedDistance > hardness) {
+    // Clamp divisor away from 0 when hardness approaches 1 to avoid NaN/Infinity.
+    falloff = Math.max(0, (1 - normalizedDistance) / Math.max(0.01, 1 - hardness));
+  }
+  return falloff * opacity;
+}
+
+function shouldApplyStochasticPaint(
+  distance: number,
+  radius: number,
+  opacity: number,
+  hardness: number
+): boolean {
+  if (opacity >= 1 && hardness >= 1) {
+    return true;
+  }
+  const probability = computeSurfaceBrushProbability(distance, radius, opacity, hardness);
+  return probability >= 1 || Math.random() < probability;
+}
+
+/**
+ * Paints a discrete `SurfaceMaterialId` onto terrain cells within `target.radius`.
+ *
+ * When `opacity < 1` or `hardness < 1`, applies probabilistic stippling so soft edges and
+ * partial opacity blend naturally across discrete integer surface cells.
+ */
+export function paintSurface(
+  map: MapAsset,
+  target: WorldBrushTarget & { materialId: number; opacity?: number; hardness?: number }
+): MapAsset {
+  const opacity = target.opacity ?? 1;
+  const hardness = target.hardness ?? 1;
+
+  return mapChunkCells(
+    map,
+    target,
+    (currentValue, sample) =>
+      shouldApplyStochasticPaint(sample.distance, target.radius, opacity, hardness)
+        ? target.materialId
+        : currentValue,
+    "surface"
+  );
 }
 
 export function createNpcDefinition(

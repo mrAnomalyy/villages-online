@@ -5,9 +5,12 @@ import type {
   CharacterBodyType,
   CharacterProfile,
   CharacterSummary,
+  ClientChatMessage,
+  EntityDespawnMessage,
   GuestAuthResponse,
   InitialWorldPayload,
   RealmDescriptor,
+  ServerChatMessage,
   ServerSocketMessage,
 } from "@villages/shared";
 import { CHUNK_SIZE, type EntitySnapshot } from "@villages/shared";
@@ -20,7 +23,9 @@ import {
   requestJoinTicket,
   saveCharacterCustomization,
 } from "../lib/api";
+import { persistAndEnterRealm } from "../lib/character-flow";
 import { BabylonGameCanvas } from "./scene-canvas";
+import { ChatBox } from "./chat-box";
 
 type Stage = "menu" | "character" | "loading" | "game";
 type Direction = { x: number; z: number };
@@ -88,7 +93,10 @@ export function GameShell() {
   const [character, setCharacter] = useState<CharacterSummary | null>(null);
   const [world, setWorld] = useState<InitialWorldPayload | null>(null);
   const [entities, setEntities] = useState<EntitySnapshot[]>([]);
+  const [lastDespawnMessage, setLastDespawnMessage] = useState<EntityDespawnMessage | null>(null);
   const [loadedChunkIds, setLoadedChunkIds] = useState<string[]>([]);
+  const [chatMessages, setChatMessages] = useState<ServerChatMessage[]>([]);
+  const [latestChatMessage, setLatestChatMessage] = useState<ServerChatMessage | null>(null);
   const [loadingProgress, setLoadingProgress] = useState(0);
   const [status, setStatus] = useState("Waiting for a traveler.");
   const [error, setError] = useState<string | null>(null);
@@ -188,11 +196,13 @@ export function GameShell() {
 
     let myChars: CharacterProfile[] = [];
     try {
-      myChars = await fetchMyCharacters(auth.token);
+      const allChars = await fetchMyCharacters(auth.token);
+      myChars = allChars.filter((hero) => !hero.realmId || hero.realmId === selectedRealm.id);
       setSavedCharacters(myChars);
     } catch {
-      // If none or error, keep empty
+      setSavedCharacters([]);
     }
+    setSelectedCharacterId(null);
 
     const existingCharacter = await fetchCharacter(selectedRealm.id, auth.playerId, auth.token);
     if (existingCharacter) {
@@ -206,13 +216,13 @@ export function GameShell() {
     setStatus(myChars.length > 0 ? "Select or customize your hero." : "Shape your first hero.");
   }
 
-  async function beginJoin(realm: RealmDescriptor, auth: GuestAuthResponse) {
+  async function beginJoin(realm: RealmDescriptor, auth: GuestAuthResponse, characterId?: string) {
     setStage("loading");
     setLoadingProgress(10);
     setStatus("Gathering realm ticket and world state...");
 
     const [joinTicket] = await Promise.all([
-      requestJoinTicket(realm.id, auth.playerId, auth.token),
+      requestJoinTicket(realm.id, auth.playerId, auth.token, characterId),
       wait(450),
     ]);
 
@@ -276,7 +286,32 @@ export function GameShell() {
           return;
         }
 
+        if (message.type === "entityDespawn") {
+          setEntities((current) => current.filter((entity) => entity.id !== message.entityId));
+          setLastDespawnMessage(message);
+          window.dispatchEvent(new CustomEvent("villages:entityDespawn", { detail: message }));
+          return;
+        }
+
+        if (message.type === "chatMessage") {
+          setChatMessages((current) => [...current, message]);
+          setLatestChatMessage(message);
+          return;
+        }
+
         if (message.type === "error") {
+          setChatMessages((current) => [
+            ...current,
+            {
+              type: "chatMessage",
+              id: `err-${Date.now()}-${Math.random()}`,
+              senderId: "system",
+              senderNickname: "System",
+              channel: "say",
+              text: message.message,
+              timestamp: Date.now(),
+            },
+          ]);
           reject(new Error(message.message));
         }
       });
@@ -306,34 +341,33 @@ export function GameShell() {
       setStatus("Forging your character...");
       const heroName = customName.trim() || session.nickname;
 
-      // 1. Persist customizations to /api/characters
-      try {
-        await saveCharacterCustomization(session.token, {
-          id: selectedCharacterId ?? undefined,
-          name: heroName,
+      // Persist customizations to /api/characters, link to realm, and join; aborts on any failure.
+      await persistAndEnterRealm(
+        {
+          realmId: session.realm.id,
+          playerId: session.playerId,
+          token: session.token,
+          heroName,
+          bodyType: selectedBodyType,
           appearance: {
             bodyType: selectedBodyType,
             skinTone: selectedSkinTone,
             armorTint: selectedArmorTint,
           },
-        });
-      } catch {
-        // Continue even if customization store fails
-      }
-
-      // 2. Link to realm character session
-      const created = await createCharacter(
-        session.realm.id,
-        session.playerId,
-        session.token,
-        selectedBodyType,
-        selectedCharacterId ?? undefined
+          selectedCharacterId,
+        },
+        {
+          saveCustomization: saveCharacterCustomization,
+          createRealmCharacter: createCharacter,
+          onCharacterLinked: (created) => {
+            setSelectedCharacterId(created.id);
+            setCharacter(created);
+          },
+          enterRealm: (characterId) => beginJoin(session.realm, session, characterId),
+        }
       );
-      setCharacter(created);
-
-      // 3. Enter realm
-      await beginJoin(session.realm, session);
     } catch (reason) {
+      setStatus("Character creation failed.");
       setError(reason instanceof Error ? reason.message : "Character creation failed.");
     }
   }
@@ -365,7 +399,7 @@ export function GameShell() {
         hero.id
       );
       setCharacter(created);
-      await beginJoin(session.realm, session);
+      await beginJoin(session.realm, session, created.id);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Failed to enter realm with saved hero.");
     }
@@ -392,6 +426,10 @@ export function GameShell() {
 
   function handleJump() {
     window.__VILLAGES_TEST_CONTROLS__?.jump();
+  }
+
+  function handleSendMessage(clientMessage: ClientChatMessage) {
+    socketRef.current?.send(JSON.stringify(clientMessage));
   }
 
   if (stage === "loading") {
@@ -435,8 +473,15 @@ export function GameShell() {
           <BabylonGameCanvas
             world={world}
             entities={entities}
+            latestChatMessage={latestChatMessage}
             onMove={handleMove}
             onJump={handleJump}
+            lastDespawnMessage={lastDespawnMessage}
+          />
+          <ChatBox
+            messages={chatMessages}
+            onSendMessage={handleSendMessage}
+            currentNickname={character?.nickname ?? session.nickname}
           />
         </div>
       </div>

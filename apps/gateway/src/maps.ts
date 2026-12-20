@@ -14,13 +14,18 @@ export interface MapSummary {
   updated_at: string | Date;
 }
 
+function resolveOwnerId(body: Record<string, unknown> | undefined): string | null {
+  const candidate = body?.ownerId ?? body?.owner_id;
+  return typeof candidate === "string" ? candidate.slice(0, 64) : null;
+}
+
 export function createMapsRouter(pool: Pool): Router {
   const router = express.Router();
 
-  // POST /api/maps: Save or update a map asset.
-  // Validates JSON structure, stores in world_maps table, returns { success: true, mapId }
+  // POST /api/maps: Validates and upserts a MapAsset JSON payload into world_maps.
   router.post("/", async (req: Request, res: Response) => {
     try {
+      // Accept either { map, ownerId } wrapper or a direct MapAsset body.
       const rawMap = req.body?.map ?? req.body;
       if (!rawMap || typeof rawMap !== "object") {
         res.status(400).json({ error: "Invalid map payload: body must be an object." });
@@ -50,18 +55,15 @@ export function createMapsRouter(pool: Pool): Router {
         return;
       }
 
-      const ownerId =
-        typeof req.body?.ownerId === "string"
-          ? req.body.ownerId.slice(0, 64)
-          : typeof req.body?.owner_id === "string"
-            ? req.body.owner_id.slice(0, 64)
-            : null;
+      const ownerId = resolveOwnerId(req.body as Record<string, unknown> | undefined);
 
+      // Check existence before upsert so callers receive 201 on creation and 200 on update.
       const existing = await pool.query<{ id: string }>("SELECT id FROM world_maps WHERE id = $1", [
         map.mapId,
       ]);
       const isNew = existing.rowCount === 0;
 
+      // Preserve any existing owner_id when an update omits ownerId.
       await pool.query(
         `INSERT INTO world_maps (id, name, owner_id, data, created_at, updated_at)
          VALUES ($1, $2, $3, $4, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
@@ -84,7 +86,7 @@ export function createMapsRouter(pool: Pool): Router {
     }
   });
 
-  // GET /api/maps: List all available saved maps (id, name, owner_id, chunk_count, updated_at)
+  // GET /api/maps: Lists saved cloud maps ordered by most recently updated.
   router.get("/", async (_req: Request, res: Response) => {
     try {
       const result = await pool.query<{
@@ -120,7 +122,7 @@ export function createMapsRouter(pool: Pool): Router {
     }
   });
 
-  // GET /api/maps/:mapId: Retrieve a map by ID. If not found in database, check fallback starter maps (starter-valley).
+  // GET /api/maps/:mapId: Fetches a map from PostgreSQL, falling back to bundled starter maps.
   router.get("/:mapId", async (req: Request, res: Response) => {
     const rawMapId = req.params.mapId;
     const mapId = Array.isArray(rawMapId) ? rawMapId[0] : rawMapId;
@@ -142,7 +144,7 @@ export function createMapsRouter(pool: Pool): Router {
         return;
       }
 
-      // Check fallback starter maps
+      // Serve built-in starter assets (e.g. starter-valley) if not yet saved to cloud DB.
       try {
         const fallback = loadPublishedMapAsset(mapId);
         res.status(200).json(fallback);

@@ -19,6 +19,7 @@ import {
 } from "@villages/world";
 import { getPublishedMapAssetPath, loadPublishedMapAsset } from "@villages/world/asset-store";
 import { applyJump, applyMovement, createNpc, stepNpc, withChunk } from "./simulation";
+import { ChatRateLimiter, handleIncomingChat } from "./chat";
 import { get3x3ChunkIds, SpatialGrid } from "./spatial-grid";
 import type { NpcEntity, PlayerEntity } from "./types";
 
@@ -61,6 +62,7 @@ const players = new Map<string, PlayerEntity>();
 const sockets = new Map<string, WebSocket>();
 const spatialGrid = new SpatialGrid();
 const socketSubscribedEntities = new Map<string, Set<string>>();
+const chatRateLimiter = new ChatRateLimiter();
 
 function indexNpc(npc: NpcEntity): void {
   const chunkId = resolveChunkIdForPosition(npc.position.x, npc.position.z, worldMap.chunkSize);
@@ -75,7 +77,6 @@ function indexPlayer(player: PlayerEntity): void {
   );
   spatialGrid.update(player.id, chunkId);
 }
-
 let visibleNpcs = worldMap.npcs.map((npc) => createNpc(npc, worldMap));
 for (const npc of visibleNpcs) {
   indexNpc(npc);
@@ -377,6 +378,21 @@ wss.on("connection", (socket) => {
           chunks: getNeighborChunks(worldMap, message.centerChunkId),
         } satisfies ServerSocketMessage)
       );
+      return;
+    }
+
+    if (message.type === "chat") {
+      await handleIncomingChat(
+        {
+          sender: player,
+          senderSocket: socket,
+          players,
+          sockets,
+          rateLimiter: chatRateLimiter,
+        },
+        message
+      );
+      return;
     }
   });
 
@@ -387,6 +403,7 @@ wss.on("connection", (socket) => {
     const character = players.get(currentCharacterId);
     if (character) {
       await persistCharacter(character);
+      chatRateLimiter.reset(character.playerId);
       players.delete(currentCharacterId);
       spatialGrid.remove(currentCharacterId);
     }

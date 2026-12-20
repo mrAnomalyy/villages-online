@@ -26,7 +26,7 @@ type ProceduralMapModalProps = {
   open: boolean;
   dirty: boolean;
   onClose: () => void;
-  onGenerate: (map: MapAsset) => void;
+  onGenerate: (map: MapAsset, meta: { seed: string; biome: BiomeType }) => void;
 };
 
 /**
@@ -132,10 +132,11 @@ export function ProceduralMapModal({ open, dirty, onClose, onGenerate }: Procedu
     }
 
     try {
+      const parsedSeed = parseProceduralSeed(seed);
       const nextMap = generateProceduralMap({
         mapId: sanitizedId,
         name: trimmedName,
-        seed: parseProceduralSeed(seed),
+        seed: parsedSeed,
         algorithm,
         biome,
         chunkCountX,
@@ -145,7 +146,7 @@ export function ProceduralMapModal({ open, dirty, onClose, onGenerate }: Procedu
         paintSurfaceMaterials,
       });
       setMapId(sanitizedId);
-      onGenerate(nextMap);
+      onGenerate(nextMap, { seed: String(parsedSeed), biome });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to generate procedural map.");
     }

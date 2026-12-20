@@ -695,12 +695,14 @@ export function MapEditorShell() {
     applyMapUpdate(next, `Regenerated chunk ${selectedChunk.id} (${chunkBiome}).`);
   };
 
-  const handleGenerateMap = (nextMap: MapAsset) => {
+  const handleGenerateMap = (nextMap: MapAsset, meta: { seed: string; biome: BiomeType }) => {
     setMap(nextMap);
     setHistory(createHistoryState(MAX_UNDO_HISTORY_DEPTH));
     strokeStartMapRef.current = null;
     setSelectedChunkId(nextMap.chunks[0]?.id ?? null);
     setSelectedNpcId(null);
+    setChunkSeed(meta.seed);
+    setChunkBiome(meta.biome);
     setDirty(true);
     setGenerateModalOpen(false);
     setStatus(`Generated ${nextMap.name} (${nextMap.chunks.length} chunks).`);

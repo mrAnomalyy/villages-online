@@ -5,6 +5,7 @@ import type {
   CharacterBodyType,
   CharacterSummary,
   ClientChatMessage,
+  EntityDespawnMessage,
   GuestAuthResponse,
   InitialWorldPayload,
   RealmDescriptor,
@@ -68,6 +69,7 @@ export function GameShell() {
   const [character, setCharacter] = useState<CharacterSummary | null>(null);
   const [world, setWorld] = useState<InitialWorldPayload | null>(null);
   const [entities, setEntities] = useState<EntitySnapshot[]>([]);
+  const [lastDespawnMessage, setLastDespawnMessage] = useState<EntityDespawnMessage | null>(null);
   const [loadedChunkIds, setLoadedChunkIds] = useState<string[]>([]);
   const [chatMessages, setChatMessages] = useState<ServerChatMessage[]>([]);
   const [latestChatMessage, setLatestChatMessage] = useState<ServerChatMessage | null>(null);
@@ -249,6 +251,13 @@ export function GameShell() {
           return;
         }
 
+        if (message.type === "entityDespawn") {
+          setEntities((current) => current.filter((entity) => entity.id !== message.entityId));
+          setLastDespawnMessage(message);
+          window.dispatchEvent(new CustomEvent("villages:entityDespawn", { detail: message }));
+          return;
+        }
+
         if (message.type === "chatMessage") {
           setChatMessages((current) => [...current, message]);
           setLatestChatMessage(message);
@@ -364,6 +373,7 @@ export function GameShell() {
             latestChatMessage={latestChatMessage}
             onMove={handleMove}
             onJump={handleJump}
+            lastDespawnMessage={lastDespawnMessage}
           />
           <ChatBox
             messages={chatMessages}

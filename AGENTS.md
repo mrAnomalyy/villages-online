@@ -150,8 +150,10 @@ Commits follow a structured Conventional Commits format with a task identifier:
 
 $$\text{<type>}(\text{<scope>}): \text{<TASK-ID> } \text{<Commit Message>}$$
 
-- **Format**: `<type>(<scope>): TASK-0 Commit Message` or `<type>(<scope>): villages#1 Commit Message`
-  - Use the Kanzo task ID (e.g. `villages#1`) or assigned task/issue number (e.g. `TASK-12`); otherwise default to `TASK-0`.
+- **Format**: `<type>(<scope>): villages#1 Commit Message` or `<type>(<scope>): TASK-0 Commit Message`
+  - **Kanzo ID Requirement**: For all features (`feat`), bug fixes (`fix`), refactoring (`refactor`), and performance tasks (`perf`), agents **must always** use the associated Kanzo task ID (e.g. `villages#1`). Never use `TASK-0` for feature branches, feature commits, or pull requests.
+  - **No Unlinked Tasks**: If working on a feature or bug not yet on the Kanzo board, agents must create a task card on Kanzo first (`kanzo.create_task`) and use the assigned ID (`villages#<number>`).
+  - **Strict TASK-0 Policy**: `TASK-0` is strictly reserved for administrative repo maintenance, root documentation updates, or tooling chores (e.g. `docs(root): TASK-0 ...`, `chore(root): TASK-0 ...`).
   - The commit message should be in the imperative mood and capitalized (e.g. `Add ...`, `Fix ...`, `Update ...`).
 - **Types**:
   - `feat`: New user-facing or editor feature
@@ -217,6 +219,7 @@ When starting a coding session, picking up a task, or receiving user requests:
 3. **Log Progress & Blockers**:
    - Post updates upon completing significant milestones or architectural changes:
      `kanzo.add_comment(id="villages#<id>", body="Implemented ... in commit <hash>.")`.
+   - Provide direct status updates to the human developer in chat at key phase transitions (task pickup, implementation complete, test pass, PR opened).
    - If blocked or requesting architectural clarification from the user, add a comment documenting the blocker before pausing.
 4. **Handoff & Review Transition**:
    - Once all automated checks pass locally (`yarn test`, `yarn lint`, `yarn typecheck`, `yarn build`):
@@ -234,5 +237,81 @@ Before finishing any task or opening a pull request:
 3. `yarn typecheck` passes (0 type errors).
 4. `yarn build` succeeds for all workspaces.
 5. All newly created or modified files adhere to Prettier formatting (`yarn format`).
-6. Commit messages follow the `<type>(<scope>): <TASK-ID> Message` convention (e.g. `feat(scope): villages#1 ...`).
+6. Commit messages and PR titles follow the `<type>(<scope>): <TASK-ID> Message` convention with a valid Kanzo task ID (e.g. `feat(scope): villages#1 ...`). `TASK-0` is strictly prohibited for feature PRs and bug fixes.
 7. The active Kanzo task card has been transitioned to `review` with a completion comment.
+8. The human developer has been notified in chat with the PR link and a concise progress summary.
+9. **Visual Verification Screenshots**: For any user-facing, client, or editor feature (`apps/web`, `apps/editor`), capture multiple Playwright screenshots demonstrating distinct states of the feature (e.g. idle/initial state, active/interaction state, and toggled/result state). Commit screenshots to `assets/screenshots/` and embed them in the PR description or initial comment for visual review.
+10. **Process Teardown & Resource Hygiene**: Terminate all temporary development servers, background tasks, Next.js instances, simulation processes, and headless browser instances immediately after testing or screenshot capture. Verify that no orphan background tasks (`manage_task`) or listening ports remain running before concluding your turn or handing off to review.
+
+---
+
+## 9. Proactive Status Reporting & Developer Visibility
+
+To maintain tight collaboration and feedback loops with the developer:
+
+- **Regular Progress Updates**: Agents must proactively report their progress to the human developer during active development. Never execute long, multi-step sequences or task lifecycles completely silently.
+- **Reporting Triggers**:
+  - **Task Start**: When picking up or moving a task to `doing` and creating the feature branch.
+  - **Milestone Completion**: When core logic, schema migrations, or complex modules are finished.
+  - **Test & Verification**: When running the test suite, linting, typecheck, or build, reporting whether checks passed or failed.
+  - **PR Creation**: When opening a pull request, providing the PR link, modified files, and testing instructions.
+- **Report Format**: Keep reports structured and concise:
+  1. _Current Task & Branch_
+  2. _What Was Accomplished_
+  3. _Current Quality / Verification Status_
+  4. _Immediate Next Step_
+
+---
+
+## 10. Visual Verification & Playwright PR Screenshots
+
+Whenever a task modifies visual components, UI overlays, HUD elements, canvas rendering, or editor tooling:
+
+1. **Capture Multiple Feature States**:
+   - Never capture only a single static frame if the feature has dynamic states.
+   - Capture **at least 2–3 distinct states**, for example:
+     - _State A: Initial / Idle State_ (e.g., unopened chat box, empty undo stack).
+     - _State B: Active / In-Use State_ (e.g., focused chat input with `/s` channel badge, brush stroke preview).
+     - _State C: Result / Populated State_ (e.g., in-world 3D speech bubble above avatar, populated undo stack with active counters).
+2. **Automated Capture with Playwright**:
+   - Use Playwright headless Chromium to load the built app, perform user interactions (`click`, `fill`, `hover`), and call `await page.screenshot({ path: "assets/screenshots/<feature>-<state>.png" })`.
+3. **Stale Bundle Prevention (Rebuild Before Capture)**:
+   - Next.js `next start` serves pre-compiled artifacts from `.next/`. Any changes made to React components, styling, or packages will **not** appear if `next start` is run against an older build.
+   - **Rule**: Always run `yarn --cwd apps/<app> build` (or full `yarn build`) immediately before starting the server to capture visual verification screenshots.
+4. **Camera Framing & Visible 3D Differentiation**:
+   - In 3D Babylon.js viewports (`apps/web`, `apps/editor`), ensure changes are actually within the camera frustum. A single chunk often fills the entire default view. When mutating adjacent chunks, placing objects, or sculpting, zoom the camera out (`await page.mouse.wheel(0, 300)`) or pan (`WASD`) so the mutations are framed clearly rather than occurring off-screen.
+   - Screenshots must show **unmistakable differences**: active vs disabled button states, dynamic badge counters (`(1)`, `(2)`), status bar readouts, and physical 3D scene modifications (chunks added/removed, entities spawned, terrain displaced).
+5. **Mandatory Visual Inspection**:
+   - Agents must inspect captured screenshots using `read_file` to confirm that buttons, HUD overlays, and 3D mutations are genuinely rendered before committing to git.
+6. **Commit & Embed in PR**:
+   - Commit screenshots into `assets/screenshots/` on the feature branch.
+   - Reference the screenshots in the PR description or PR comment using raw GitHub links:
+
+     ```markdown
+     ### Visual Verification
+
+     |                                                       Initial State                                                        |                                                       Active State                                                       |                                               Populated / Triggered State                                                |
+     | :------------------------------------------------------------------------------------------------------------------------: | :----------------------------------------------------------------------------------------------------------------------: | :----------------------------------------------------------------------------------------------------------------------: |
+     | ![Initial](https://raw.githubusercontent.com/mrAnomalyy/villages-online/<branch>/assets/screenshots/<feature>-initial.png) | ![Active](https://raw.githubusercontent.com/mrAnomalyy/villages-online/<branch>/assets/screenshots/<feature>-active.png) | ![Result](https://raw.githubusercontent.com/mrAnomalyy/villages-online/<branch>/assets/screenshots/<feature>-result.png) |
+     ```
+
+---
+
+## 11. Resource Hygiene & Process Teardown (Laptop Thermals & Battery Protection)
+
+Running long-lived background servers (Next.js `next start`/`next dev`, Realm simulation tick loops, headless Chromium browsers, or watch mode runners) causes sustained high CPU load, rapid battery drain, and thermal throttling (laptop reaching 75°C+ CPU / 40°C+ battery).
+
+Agents must adhere strictly to these operational rules:
+
+1. **Ephemeral Execution**:
+   - Treat dev servers, Next.js servers, and simulation servers as strictly temporary, single-use environments.
+   - Flow: Start the server -> execute automated test/screenshot capture -> immediately stop the server using `manage_task(Action="kill")`.
+2. **Never Leave Background Servers Idling**:
+   - Do not leave Next.js, Realm WS server, or Gateway running while waiting for instructions, reporting progress, or concluding a task.
+   - Subagents must clean up and terminate all processes they started before messaging the orchestrator or exiting.
+3. **Mandatory Post-Task Teardown Verification**:
+   - Before ending a turn, reporting completion, or transitioning a Kanzo task card to `review`:
+     - Run `manage_task(Action="list")` to ensure all task runners are terminated.
+     - Check listening ports (e.g. `lsof -i :3000 -i :3001 -i :4000 -i :4321`) to ensure no orphan Node or Chromium processes remain bound to local ports.
+4. **No Watch Flags in Background**:
+   - Never run `vitest --watch`, `jest --watch`, `next dev` without explicit need, or any file watcher in background tasks. Always use single-run commands (`vitest run`, `yarn build`, `yarn test`).

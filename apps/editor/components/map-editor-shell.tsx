@@ -87,6 +87,9 @@ function setNpcBehavior(npc: MapNpcDefinition, nextType: NpcBehavior["type"]): N
   };
 }
 
+// Caps the undo/redo stack depth to bound client memory usage during long editing sessions.
+const MAX_UNDO_HISTORY_DEPTH = 50;
+
 export function MapEditorShell() {
   const [map, setMap] = useState<MapAsset | null>(null);
   const [selectedChunkId, setSelectedChunkId] = useState<string | null>(null);
@@ -110,7 +113,9 @@ export function MapEditorShell() {
   const [controlsCollapsed, setControlsCollapsed] = useState(false);
   const [spacePressed, setSpacePressed] = useState(false);
   const [altPressed, setAltPressed] = useState(false);
-  const [history, setHistory] = useState<HistoryState>(createHistoryState(50));
+  const [history, setHistory] = useState<HistoryState>(
+    createHistoryState(MAX_UNDO_HISTORY_DEPTH)
+  );
   const strokeStartMapRef = useRef<MapAsset | null>(null);
   const mapRef = useRef<MapAsset | null>(null);
   const historyRef = useRef<HistoryState>(history);

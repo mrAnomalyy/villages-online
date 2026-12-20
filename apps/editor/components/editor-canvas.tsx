@@ -24,9 +24,15 @@ type TerrainPick = {
   worldZ: number;
 };
 
+type EditorCanvasMode = "chunk" | "terrain" | "water" | "surface" | "proc_brush" | "npc";
+
+function isBrushMode(mode: EditorCanvasMode): boolean {
+  return mode === "terrain" || mode === "water" || mode === "surface" || mode === "proc_brush";
+}
+
 type Props = {
   map: MapAsset;
-  mode: "chunk" | "terrain" | "water" | "surface" | "npc";
+  mode: EditorCanvasMode;
   brushRadius: number;
   surfaceMaterial?: number;
   selectedChunkId: string | null;
@@ -368,11 +374,7 @@ export function EditorCanvas({
         }
 
         leftPointerDownRef.current = true;
-        if (
-          modeRef.current === "terrain" ||
-          modeRef.current === "water" ||
-          modeRef.current === "surface"
-        ) {
+        if (isBrushMode(modeRef.current)) {
           strokeActiveRef.current = true;
           onStrokeStartRef.current?.();
         }
@@ -559,9 +561,7 @@ export function EditorCanvas({
         if (
           leftPointerDownRef.current &&
           !panningRef.current &&
-          (modeRef.current === "terrain" ||
-            modeRef.current === "water" ||
-            modeRef.current === "surface") &&
+          isBrushMode(modeRef.current) &&
           hoverPickRef.current
         ) {
           const now = performance.now();
@@ -739,16 +739,17 @@ export function EditorCanvas({
     const activeMap = mapRef.current;
     const currentMode = modeRef.current;
 
-    const shouldShowPreview =
-      hoverPick &&
-      (currentMode === "terrain" || currentMode === "water" || currentMode === "surface");
+    const shouldShowPreview = hoverPick && isBrushMode(currentMode);
     if (!shouldShowPreview || !hoverPick) {
       handles.brushPreview?.dispose();
       handles.brushPreview = null;
       return;
     }
 
-    const brushDiameter = Math.max(1, brushRadiusRef.current * 2 + 1);
+    const brushDiameter =
+      currentMode === "proc_brush"
+        ? Math.max(1, brushRadiusRef.current * 2)
+        : Math.max(1, brushRadiusRef.current * 2 + 1);
     let brushPreview = handles.brushPreview;
     if (!brushPreview) {
       brushPreview = MeshBuilder.CreateCylinder(
@@ -788,6 +789,9 @@ export function EditorCanvas({
         rgb[1] * 0.3,
         rgb[2] * 0.3
       );
+    } else if (currentMode === "proc_brush") {
+      handles.brushPreviewMaterial.diffuseColor = new Color3(0.72, 0.42, 0.96);
+      handles.brushPreviewMaterial.emissiveColor = new Color3(0.28, 0.14, 0.42);
     }
   }
 }

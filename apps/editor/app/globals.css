@@ -127,6 +127,12 @@ button {
 
 .toolbar-actions {
   justify-content: flex-end;
+  gap: 6px;
+}
+
+.toolbar-actions button {
+  padding: 7px 11px;
+  font-size: 0.85rem;
 }
 
 .floating-toolbar-body {
@@ -434,6 +440,33 @@ select {
   color: var(--text);
 }
 
+select option {
+  background: #0e232b;
+  color: var(--text);
+}
+
+input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+input[type="range"] {
+  padding: 4px 0;
+  accent-color: var(--accent);
+  background: transparent;
+  border: 0;
+}
+
+button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .legend {
   display: flex;
   justify-content: space-between;
@@ -647,4 +680,141 @@ select {
 
 .map-card-actions button {
   width: 100%;
+}
+
+/* Procedural World Generator Modal & Controls */
+.procedural-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  background: rgba(3, 8, 12, 0.78);
+  backdrop-filter: blur(8px);
+  display: grid;
+  place-items: center;
+  padding: 20px;
+}
+
+.procedural-modal {
+  width: min(620px, 100%);
+  max-height: min(88vh, 820px);
+  background: var(--panel-strong);
+  border: 1px solid var(--line);
+  border-radius: 24px;
+  box-shadow: 0 30px 80px rgba(0, 0, 0, 0.55);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.procedural-modal-body {
+  padding: 20px 24px 24px;
+  overflow-y: auto;
+  display: grid;
+  gap: 16px;
+}
+
+.proc-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 14px;
+}
+
+.proc-span-2 {
+  grid-column: span 2;
+}
+
+.proc-seed-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.proc-seed-row input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.proc-seed-row button {
+  flex-shrink: 0;
+  padding: 10px 12px;
+  font-size: 0.84rem;
+}
+
+.proc-range-pair {
+  display: grid;
+  grid-template-columns: 1fr 96px;
+  gap: 10px;
+  align-items: center;
+}
+
+.proc-warning {
+  padding: 10px 14px;
+  border-radius: 12px;
+  border: 1px solid rgba(240, 169, 75, 0.45);
+  background: rgba(240, 169, 75, 0.14);
+  color: var(--accent-soft);
+  font-size: 0.9rem;
+}
+
+.proc-error {
+  padding: 10px 14px;
+  border-radius: 12px;
+  border: 1px solid rgba(239, 132, 118, 0.48);
+  background: rgba(239, 132, 118, 0.14);
+  color: #ffd4cf;
+  font-size: 0.9rem;
+}
+
+.proc-checkbox-group {
+  display: grid;
+  gap: 8px;
+}
+
+.proc-checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 0.9rem;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.proc-chunk-controls {
+  display: grid;
+  gap: 10px;
+  padding-top: 2px;
+}
+
+.proc-field-label {
+  display: block;
+  margin-bottom: 6px;
+}
+
+.proc-blend-segmented {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.proc-blend-segmented button {
+  padding: 8px 6px;
+  font-size: 0.84rem;
+}
+
+.procedural-modal-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+
+@media (max-width: 640px) {
+  .proc-form-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .proc-span-2 {
+    grid-column: span 1;
+  }
 }

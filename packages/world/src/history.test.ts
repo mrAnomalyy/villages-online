@@ -1,15 +1,18 @@
 import { describe, expect, it } from "vitest";
 import {
   addChunk,
+  applyProceduralBrush,
   createNpcDefinition,
   deleteNpcDefinition,
   paintSurface,
   paintWater,
+  regenerateProceduralChunk,
   removeChunk,
   sculptTerrain,
   updateNpcDefinition,
 } from "./index";
 import { loadPublishedMapAsset } from "./asset-store";
+import { generateProceduralMap } from "./generator";
 import {
   canRedo,
   canUndo,
@@ -339,5 +342,100 @@ describe("sparse delta history system", () => {
     });
     expect(history.redoStack).toHaveLength(0);
     expect(history.undoStack).toHaveLength(3);
+  });
+
+  it("handles replace_chunk undo and redo atomically", () => {
+    let map = generateProceduralMap({
+      chunkCountX: 2,
+      chunkCountZ: 1,
+      chunkResolution: 16,
+      biome: "plains",
+      seed: 10,
+    });
+    const initialJson = JSON.stringify(map);
+    let history = createHistoryState(10);
+
+    const oldChunk = map.chunks.find((c) => c.id === "1:0")!;
+    map = regenerateProceduralChunk(map, "1:0", { biome: "mountains", seed: 999 });
+    const newChunk = map.chunks.find((c) => c.id === "1:0")!;
+    const mutatedJson = JSON.stringify(map);
+    expect(mutatedJson).not.toBe(initialJson);
+
+    history = pushTransaction(history, {
+      type: "replace_chunk",
+      oldChunk,
+      newChunk,
+      description: "Regenerate chunk 1:0",
+    });
+
+    const undoRes = undo(map, history);
+    expect(undoRes).not.toBeNull();
+    map = undoRes!.map;
+    history = undoRes!.state;
+    expect(JSON.stringify(map)).toBe(initialJson);
+
+    const redoRes = redo(map, history);
+    expect(redoRes).not.toBeNull();
+    map = redoRes!.map;
+    history = redoRes!.state;
+    expect(JSON.stringify(map)).toBe(mutatedJson);
+  });
+
+  it("handles procedural_brush undo and redo atomically across heights, water, and surface", () => {
+    let map = generateProceduralMap({
+      chunkCountX: 2,
+      chunkCountZ: 1,
+      chunkResolution: 16,
+      chunkSize: 64,
+      biome: "plains",
+      seed: 22,
+      waterLevel: 2.2,
+      carveRivers: false,
+    });
+    const initialJson = JSON.stringify(map);
+    let history = createHistoryState(10);
+
+    const before = map;
+    map = applyProceduralBrush(map, {
+      worldX: 64,
+      worldZ: 32,
+      radius: 20,
+      biome: "mountains",
+      seed: 88,
+      blendMode: "carve",
+      strength: 1.5,
+      updateWater: true,
+      paintSurface: true,
+    });
+    const mutatedJson = JSON.stringify(map);
+    expect(mutatedJson).not.toBe(initialJson);
+
+    const heightChanges = diffMapHeights(before, map);
+    const waterChanges = diffMapWater(before, map);
+    const surfaceChanges = diffMapSurface(before, map);
+
+    expect(heightChanges.length).toBeGreaterThan(0);
+    expect(waterChanges.length).toBeGreaterThan(0);
+    expect(surfaceChanges.length).toBeGreaterThan(0);
+
+    history = pushTransaction(history, {
+      type: "procedural_brush",
+      heightChanges,
+      waterChanges,
+      surfaceChanges,
+      description: "Procedural carve brush",
+    });
+
+    const undoRes = undo(map, history);
+    expect(undoRes).not.toBeNull();
+    map = undoRes!.map;
+    history = undoRes!.state;
+    expect(JSON.stringify(map)).toBe(initialJson);
+
+    const redoRes = redo(map, history);
+    expect(redoRes).not.toBeNull();
+    map = redoRes!.map;
+    history = redoRes!.state;
+    expect(JSON.stringify(map)).toBe(mutatedJson);
   });
 });

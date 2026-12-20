@@ -1,9 +1,14 @@
 import {
   CHUNK_RESOLUTION,
   CHUNK_SIZE,
+  SURFACE_MATERIAL_DIRT,
+  SURFACE_MATERIAL_GRASS,
+  SURFACE_MATERIAL_ROCK,
+  SURFACE_MATERIAL_SAND,
   type MapAsset,
   type MapBounds,
   type MapNpcDefinition,
+  type SurfaceMaterialId,
   type TerrainChunkDTO,
   type WaterMask,
 } from "@villages/shared";
@@ -62,6 +67,7 @@ export interface ProceduralGenOptions {
   riverDepth?: number;
   size?: number;
   resolution?: number;
+  paintSurfaceMaterials?: boolean;
   heightModifier?: (height: number, context: HeightSampleContext) => number;
 }
 
@@ -416,6 +422,7 @@ export const DEFAULT_PROCEDURAL_OPTIONS: Required<
   riverDepth: 1.2,
   size: CHUNK_SIZE,
   resolution: CHUNK_RESOLUTION,
+  paintSurfaceMaterials: true,
 };
 
 function terraceElevation(u: number, levels = 4, flatFraction = 0.65): number {
@@ -430,9 +437,88 @@ function terraceElevation(u: number, levels = 4, flatFraction = 0.65): number {
   return (k + s) / levels;
 }
 
-function smoothstep(edge0: number, edge1: number, x: number): number {
+export function smoothstep(edge0: number, edge1: number, x: number): number {
   const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
   return t * t * (3 - 2 * t);
+}
+
+/**
+ * Computes the local terrain slope magnitude (rise/run) at `(row, col)` using finite
+ * differences against 4-connected neighbors inside the height matrix.
+ */
+export function computeCellSlope(
+  heights: number[][],
+  row: number,
+  col: number,
+  sampleStep: number
+): number {
+  const rows = heights.length;
+  const cols = heights[row]?.length ?? 0;
+  if (rows === 0 || cols === 0 || sampleStep <= 0) {
+    return 0;
+  }
+
+  const left = col > 0 ? heights[row][col - 1] : heights[row][col];
+  const right = col < cols - 1 ? heights[row][col + 1] : heights[row][col];
+  const down = row > 0 ? heights[row - 1][col] : heights[row][col];
+  const up = row < rows - 1 ? heights[row + 1][col] : heights[row][col];
+
+  const dxSpan = (col > 0 && col < cols - 1 ? 2 : 1) * sampleStep;
+  const dzSpan = (row > 0 && row < rows - 1 ? 2 : 1) * sampleStep;
+
+  const dhdx = dxSpan > 0 ? (right - left) / dxSpan : 0;
+  const dhdz = dzSpan > 0 ? (up - down) / dzSpan : 0;
+
+  return Math.hypot(dhdx, dhdz);
+}
+
+/**
+ * Classifies a terrain sample into a `SurfaceMaterialId` from elevation relative to
+ * `waterLevel` and local slope:
+ * - Sand (`height <= waterLevel + 1.2`): submerged beds and shoreline beaches.
+ * - Rock (`slope >= 0.65` or `height >= waterLevel + 18`): steep cliffs and alpine peaks.
+ * - Dirt (`slope >= 0.35` or `height >= waterLevel + 11`): moderate foothills and high slopes.
+ * - Grass (default): gentle terrain above the shoreline.
+ */
+export function classifySurfaceMaterial(
+  height: number,
+  slope: number,
+  waterLevel: number
+): SurfaceMaterialId {
+  if (height <= waterLevel + 1.2) {
+    return SURFACE_MATERIAL_SAND;
+  }
+  if (slope >= 0.65 || height >= waterLevel + 18) {
+    return SURFACE_MATERIAL_ROCK;
+  }
+  if (slope >= 0.35 || height >= waterLevel + 11) {
+    return SURFACE_MATERIAL_DIRT;
+  }
+  return SURFACE_MATERIAL_GRASS;
+}
+
+/**
+ * Generates an auto-classified `number[][]` surface material matrix for a chunk heightmap.
+ */
+export function generateChunkSurface(
+  heights: number[][],
+  size: number,
+  waterLevel: number
+): number[][] {
+  const resolution = heights.length;
+  const sampleStep = resolution > 1 ? size / (resolution - 1) : size;
+  const surface: number[][] = new Array(resolution);
+
+  for (let row = 0; row < resolution; row += 1) {
+    const surfaceRow = new Array<number>(resolution);
+    for (let col = 0; col < resolution; col += 1) {
+      const slope = computeCellSlope(heights, row, col, sampleStep);
+      surfaceRow[col] = classifySurfaceMaterial(heights[row][col], slope, waterLevel);
+    }
+    surface[row] = surfaceRow;
+  }
+
+  return surface;
 }
 
 export class ProceduralWorldGenerator {
@@ -639,6 +725,8 @@ export function generateProceduralChunk(
   const size = options.size ?? CHUNK_SIZE;
   const resolution = options.resolution ?? CHUNK_RESOLUTION;
   const waterLevel = options.waterLevel ?? DEFAULT_PROCEDURAL_OPTIONS.waterLevel;
+  const paintSurfaceMaterials =
+    options.paintSurfaceMaterials ?? DEFAULT_PROCEDURAL_OPTIONS.paintSurfaceMaterials;
 
   const heights = generateProceduralHeights(chunkX, chunkZ, resolution, size, options);
   const water: WaterMask = createWaterMask(resolution);
@@ -649,7 +737,7 @@ export function generateProceduralChunk(
     }
   }
 
-  return {
+  const chunk: TerrainChunkDTO = {
     id: getChunkId(chunkX, chunkZ),
     x: chunkX,
     z: chunkZ,
@@ -658,55 +746,105 @@ export function generateProceduralChunk(
     heights,
     water,
   };
+
+  if (paintSurfaceMaterials) {
+    chunk.surface = generateChunkSurface(heights, size, waterLevel);
+  }
+
+  return chunk;
+}
+
+function resolveChunkCoordinates(options: ProceduralMapOptions): Array<{ x: number; z: number }> {
+  if (options.chunkCountX !== undefined) {
+    if (!Number.isInteger(options.chunkCountX) || options.chunkCountX <= 0) {
+      throw new Error(`chunkCountX must be a positive integer, received ${options.chunkCountX}.`);
+    }
+  }
+  if (options.chunkCountZ !== undefined) {
+    if (!Number.isInteger(options.chunkCountZ) || options.chunkCountZ <= 0) {
+      throw new Error(`chunkCountZ must be a positive integer, received ${options.chunkCountZ}.`);
+    }
+  }
+
+  if (options.chunks !== undefined) {
+    if (options.chunks.length === 0) {
+      throw new Error("options.chunks must contain at least one chunk coordinate.");
+    }
+    const seenIds = new Set<string>();
+    return options.chunks.map(({ x, z }) => {
+      const id = getChunkId(x, z);
+      if (seenIds.has(id)) {
+        throw new Error(`Duplicate chunk coordinate in options.chunks: ${id}.`);
+      }
+      seenIds.add(id);
+      return { x, z };
+    });
+  }
+
+  let minX = 0;
+  let maxX = 0;
+  let minZ = 0;
+  let maxZ = 0;
+
+  if (options.bounds) {
+    minX = options.bounds.minChunkX;
+    maxX = options.bounds.maxChunkX;
+    minZ = options.bounds.minChunkZ;
+    maxZ = options.bounds.maxChunkZ;
+  } else if (
+    options.minChunkX !== undefined ||
+    options.maxChunkX !== undefined ||
+    options.minChunkZ !== undefined ||
+    options.maxChunkZ !== undefined
+  ) {
+    minX = options.minChunkX ?? 0;
+    maxX = options.maxChunkX ?? minX;
+    minZ = options.minChunkZ ?? 0;
+    maxZ = options.maxChunkZ ?? minZ;
+  } else if (options.chunkCountX !== undefined || options.chunkCountZ !== undefined) {
+    const countX = options.chunkCountX ?? 1;
+    const countZ = options.chunkCountZ ?? options.chunkCountX ?? 1;
+    minX = 0;
+    maxX = countX - 1;
+    minZ = 0;
+    maxZ = countZ - 1;
+  }
+
+  if (minX > maxX) {
+    throw new Error(
+      `Invalid chunk X range: minChunkX (${minX}) cannot exceed maxChunkX (${maxX}).`
+    );
+  }
+  if (minZ > maxZ) {
+    throw new Error(
+      `Invalid chunk Z range: minChunkZ (${minZ}) cannot exceed maxChunkZ (${maxZ}).`
+    );
+  }
+
+  const chunkCoords: Array<{ x: number; z: number }> = [];
+  for (let z = minZ; z <= maxZ; z += 1) {
+    for (let x = minX; x <= maxX; x += 1) {
+      chunkCoords.push({ x, z });
+    }
+  }
+  return chunkCoords;
 }
 
 export function generateProceduralMap(options: ProceduralMapOptions = {}): MapAsset {
   const chunkSize = options.chunkSize ?? options.size ?? CHUNK_SIZE;
   const chunkResolution = options.chunkResolution ?? options.resolution ?? CHUNK_RESOLUTION;
   const waterLevel = options.waterLevel ?? DEFAULT_PROCEDURAL_OPTIONS.waterLevel;
+  const paintSurfaceMaterials =
+    options.paintSurfaceMaterials ?? DEFAULT_PROCEDURAL_OPTIONS.paintSurfaceMaterials;
 
-  let chunkCoords: Array<{ x: number; z: number }> = [];
-
-  if (options.chunks && options.chunks.length > 0) {
-    chunkCoords = options.chunks;
-  } else {
-    let minX = 0;
-    let maxX = 0;
-    let minZ = 0;
-    let maxZ = 0;
-
-    if (options.bounds) {
-      minX = options.bounds.minChunkX;
-      maxX = options.bounds.maxChunkX;
-      minZ = options.bounds.minChunkZ;
-      maxZ = options.bounds.maxChunkZ;
-    } else if (
-      options.minChunkX !== undefined ||
-      options.maxChunkX !== undefined ||
-      options.minChunkZ !== undefined ||
-      options.maxChunkZ !== undefined
-    ) {
-      minX = options.minChunkX ?? 0;
-      maxX = options.maxChunkX ?? minX;
-      minZ = options.minChunkZ ?? 0;
-      maxZ = options.maxChunkZ ?? minZ;
-    } else if (options.chunkCountX !== undefined) {
-      minX = 0;
-      maxX = Math.max(0, options.chunkCountX - 1);
-      minZ = 0;
-      maxZ = Math.max(0, (options.chunkCountZ ?? options.chunkCountX) - 1);
-    }
-
-    for (let z = minZ; z <= maxZ; z += 1) {
-      for (let x = minX; x <= maxX; x += 1) {
-        chunkCoords.push({ x, z });
-      }
-    }
+  if (chunkResolution <= 0 || !Number.isInteger(chunkResolution)) {
+    throw new Error(`chunkResolution must be a positive integer, received ${chunkResolution}.`);
+  }
+  if (chunkSize <= 0) {
+    throw new Error(`chunkSize must be a positive number, received ${chunkSize}.`);
   }
 
-  if (chunkCoords.length === 0) {
-    chunkCoords.push({ x: 0, z: 0 });
-  }
+  const chunkCoords = resolveChunkCoordinates(options);
 
   // Optimize multi-chunk generation by instantiating generator once
   const generator = new ProceduralWorldGenerator({
@@ -722,8 +860,8 @@ export function generateProceduralMap(options: ProceduralMapOptions = {}): MapAs
     const water: WaterMask = new Array(chunkResolution);
 
     for (let row = 0; row < chunkResolution; row += 1) {
-      const hRow = new Array(chunkResolution);
-      const wRow = new Array(chunkResolution);
+      const hRow = new Array<number>(chunkResolution);
+      const wRow = new Array<boolean>(chunkResolution);
       const localZ = row === chunkResolution - 1 ? chunkSize : row === 0 ? 0 : row * step;
       const worldZ = z * chunkSize + localZ;
 
@@ -739,7 +877,7 @@ export function generateProceduralMap(options: ProceduralMapOptions = {}): MapAs
       water[row] = wRow;
     }
 
-    return {
+    const chunk: TerrainChunkDTO = {
       id: getChunkId(x, z),
       x,
       z,
@@ -748,6 +886,12 @@ export function generateProceduralMap(options: ProceduralMapOptions = {}): MapAs
       heights,
       water,
     };
+
+    if (paintSurfaceMaterials) {
+      chunk.surface = generateChunkSurface(heights, chunkSize, waterLevel);
+    }
+
+    return chunk;
   });
 
   const bounds = computeMapBounds(chunks);

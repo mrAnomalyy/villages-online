@@ -53,6 +53,19 @@ export type EditorTransaction =
       description?: string;
     }
   | {
+      type: "replace_chunk";
+      oldChunk: TerrainChunkDTO;
+      newChunk: TerrainChunkDTO;
+      description?: string;
+    }
+  | {
+      type: "procedural_brush";
+      heightChanges: Array<{ chunkId: string; cells: HeightCellDelta[] }>;
+      waterChanges: Array<{ chunkId: string; cells: WaterCellDelta[] }>;
+      surfaceChanges: Array<{ chunkId: string; cells: SurfaceCellDelta[] }>;
+      description?: string;
+    }
+  | {
       type: "npc_mutate";
       oldNpc?: MapNpcDefinition;
       newNpc?: MapNpcDefinition;
@@ -93,6 +106,76 @@ export function canRedo(state: HistoryState): boolean {
   return state.redoStack.length > 0;
 }
 
+function cloneChunk(chunk: TerrainChunkDTO): TerrainChunkDTO {
+  return {
+    ...chunk,
+    heights: chunk.heights.map((row) => [...row]),
+    water: chunk.water.map((row) => [...row]),
+    surface: chunk.surface ? chunk.surface.map((row) => [...row]) : undefined,
+  };
+}
+
+function applyHeightChanges(
+  map: MapAsset,
+  changes: Array<{ chunkId: string; cells: HeightCellDelta[] }>,
+  direction: "undo" | "redo"
+): void {
+  for (const change of changes) {
+    const chunk = map.chunks.find((c) => c.id === change.chunkId);
+    if (!chunk) {
+      continue;
+    }
+    for (const cell of change.cells) {
+      if (chunk.heights[cell.row] && cell.column < chunk.heights[cell.row].length) {
+        chunk.heights[cell.row][cell.column] =
+          direction === "undo" ? cell.oldHeight : cell.newHeight;
+      }
+    }
+  }
+}
+
+function applyWaterChanges(
+  map: MapAsset,
+  changes: Array<{ chunkId: string; cells: WaterCellDelta[] }>,
+  direction: "undo" | "redo"
+): void {
+  for (const change of changes) {
+    const chunk = map.chunks.find((c) => c.id === change.chunkId);
+    if (!chunk) {
+      continue;
+    }
+    for (const cell of change.cells) {
+      if (chunk.water[cell.row] && cell.column < chunk.water[cell.row].length) {
+        chunk.water[cell.row][cell.column] = direction === "undo" ? cell.oldValue : cell.newValue;
+      }
+    }
+  }
+}
+
+function applySurfaceChanges(
+  map: MapAsset,
+  changes: Array<{ chunkId: string; cells: SurfaceCellDelta[] }>,
+  direction: "undo" | "redo"
+): void {
+  for (const change of changes) {
+    const chunk = map.chunks.find((c) => c.id === change.chunkId);
+    if (!chunk) {
+      continue;
+    }
+    if (!chunk.surface) {
+      const resolution = getChunkResolution(chunk);
+      chunk.surface = Array.from({ length: resolution }, () =>
+        Array.from({ length: resolution }, () => 0)
+      );
+    }
+    for (const cell of change.cells) {
+      if (chunk.surface[cell.row] && cell.column < chunk.surface[cell.row].length) {
+        chunk.surface[cell.row][cell.column] = direction === "undo" ? cell.oldValue : cell.newValue;
+      }
+    }
+  }
+}
+
 export function applyTransaction(
   map: MapAsset,
   transaction: EditorTransaction,
@@ -102,58 +185,19 @@ export function applyTransaction(
 
   switch (transaction.type) {
     case "sculpt_terrain": {
-      for (const change of transaction.changes) {
-        const chunk = next.chunks.find((c) => c.id === change.chunkId);
-        if (!chunk) {
-          continue;
-        }
-        for (const cell of change.cells) {
-          if (chunk.heights[cell.row] && cell.column < chunk.heights[cell.row].length) {
-            chunk.heights[cell.row][cell.column] =
-              direction === "undo" ? cell.oldHeight : cell.newHeight;
-          }
-        }
-      }
+      applyHeightChanges(next, transaction.changes, direction);
       next.bounds = computeMapBounds(next.chunks);
       return next;
     }
 
     case "paint_water": {
-      for (const change of transaction.changes) {
-        const chunk = next.chunks.find((c) => c.id === change.chunkId);
-        if (!chunk) {
-          continue;
-        }
-        for (const cell of change.cells) {
-          if (chunk.water[cell.row] && cell.column < chunk.water[cell.row].length) {
-            chunk.water[cell.row][cell.column] =
-              direction === "undo" ? cell.oldValue : cell.newValue;
-          }
-        }
-      }
+      applyWaterChanges(next, transaction.changes, direction);
       next.bounds = computeMapBounds(next.chunks);
       return next;
     }
 
     case "paint_surface": {
-      for (const change of transaction.changes) {
-        const chunk = next.chunks.find((c) => c.id === change.chunkId);
-        if (!chunk) {
-          continue;
-        }
-        if (!chunk.surface) {
-          const resolution = getChunkResolution(chunk);
-          chunk.surface = Array.from({ length: resolution }, () =>
-            Array.from({ length: resolution }, () => 0)
-          );
-        }
-        for (const cell of change.cells) {
-          if (chunk.surface[cell.row] && cell.column < chunk.surface[cell.row].length) {
-            chunk.surface[cell.row][cell.column] =
-              direction === "undo" ? cell.oldValue : cell.newValue;
-          }
-        }
-      }
+      applySurfaceChanges(next, transaction.changes, direction);
       next.bounds = computeMapBounds(next.chunks);
       return next;
     }
@@ -164,7 +208,7 @@ export function applyTransaction(
         next.bounds = transaction.previousBounds;
       } else {
         if (!next.chunks.some((c) => c.id === transaction.chunk.id)) {
-          next.chunks.push(transaction.chunk);
+          next.chunks.push(cloneChunk(transaction.chunk));
           next.chunks.sort((left, right) => left.z - right.z || left.x - right.x);
         }
         next.bounds = transaction.newBounds;
@@ -175,7 +219,7 @@ export function applyTransaction(
     case "remove_chunk": {
       if (direction === "undo") {
         if (!next.chunks.some((c) => c.id === transaction.chunk.id)) {
-          next.chunks.push(transaction.chunk);
+          next.chunks.push(cloneChunk(transaction.chunk));
           next.chunks.sort((left, right) => left.z - right.z || left.x - right.x);
         }
         next.bounds = transaction.previousBounds;
@@ -183,6 +227,29 @@ export function applyTransaction(
         next.chunks = next.chunks.filter((c) => c.id !== transaction.chunk.id);
         next.bounds = transaction.newBounds;
       }
+      return next;
+    }
+
+    case "replace_chunk": {
+      const replacement = cloneChunk(
+        direction === "undo" ? transaction.oldChunk : transaction.newChunk
+      );
+      const index = next.chunks.findIndex((c) => c.id === replacement.id);
+      if (index >= 0) {
+        next.chunks[index] = replacement;
+      } else {
+        next.chunks.push(replacement);
+        next.chunks.sort((left, right) => left.z - right.z || left.x - right.x);
+      }
+      next.bounds = computeMapBounds(next.chunks);
+      return next;
+    }
+
+    case "procedural_brush": {
+      applyHeightChanges(next, transaction.heightChanges, direction);
+      applyWaterChanges(next, transaction.waterChanges, direction);
+      applySurfaceChanges(next, transaction.surfaceChanges, direction);
+      next.bounds = computeMapBounds(next.chunks);
       return next;
     }
 

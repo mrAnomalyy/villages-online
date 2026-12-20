@@ -1,4 +1,10 @@
 import { describe, expect, it } from "vitest";
+import {
+  SURFACE_MATERIAL_DIRT,
+  SURFACE_MATERIAL_GRASS,
+  SURFACE_MATERIAL_ROCK,
+  SURFACE_MATERIAL_SAND,
+} from "@villages/shared";
 import { getHeightAt, parseMapAsset } from "./map";
 import {
   BIOME_PRESETS,
@@ -507,6 +513,131 @@ describe("Procedural World & Biome Generator", () => {
       const sample = generator.computeHeight(10, 20, 0, 0);
       expect(Number.isFinite(sample.height)).toBe(true);
       expect(sample.biome).toBe("hills");
+    });
+  });
+
+  describe("Map Option Validation & Auto-Surface Painting", () => {
+    it("throws descriptive errors on inverted bounds or min > max chunk ranges", () => {
+      expect(() =>
+        generateProceduralMap({
+          bounds: { minChunkX: 2, maxChunkX: 1, minChunkZ: 0, maxChunkZ: 1 },
+        })
+      ).toThrowError(/minChunkX.*cannot exceed maxChunkX/);
+
+      expect(() =>
+        generateProceduralMap({
+          bounds: { minChunkX: 0, maxChunkX: 1, minChunkZ: 3, maxChunkZ: 0 },
+        })
+      ).toThrowError(/minChunkZ.*cannot exceed maxChunkZ/);
+
+      expect(() =>
+        generateProceduralMap({
+          minChunkX: 4,
+          maxChunkX: 2,
+        })
+      ).toThrowError(/minChunkX.*cannot exceed maxChunkX/);
+
+      expect(() =>
+        generateProceduralMap({
+          maxChunkZ: -1,
+        })
+      ).toThrowError(/minChunkZ.*cannot exceed maxChunkZ/);
+    });
+
+    it("throws descriptive errors on non-positive or non-integer chunkCountX/chunkCountZ", () => {
+      expect(() => generateProceduralMap({ chunkCountX: 0 })).toThrowError(
+        /chunkCountX must be a positive integer/
+      );
+      expect(() => generateProceduralMap({ chunkCountX: -2 })).toThrowError(
+        /chunkCountX must be a positive integer/
+      );
+      expect(() => generateProceduralMap({ chunkCountX: 1.5 })).toThrowError(
+        /chunkCountX must be a positive integer/
+      );
+      expect(() => generateProceduralMap({ chunkCountX: 2, chunkCountZ: 0 })).toThrowError(
+        /chunkCountZ must be a positive integer/
+      );
+      expect(() => generateProceduralMap({ chunkCountZ: -1 })).toThrowError(
+        /chunkCountZ must be a positive integer/
+      );
+      expect(() => generateProceduralMap({ chunkCountZ: 2.25 })).toThrowError(
+        /chunkCountZ must be a positive integer/
+      );
+    });
+
+    it("throws descriptive errors on empty or duplicate options.chunks", () => {
+      expect(() => generateProceduralMap({ chunks: [] })).toThrowError(
+        /options\.chunks must contain at least one chunk coordinate/
+      );
+
+      expect(() =>
+        generateProceduralMap({
+          chunks: [
+            { x: 0, z: 0 },
+            { x: 1, z: 0 },
+            { x: 0, z: 0 },
+          ],
+        })
+      ).toThrowError(/Duplicate chunk coordinate in options\.chunks: 0:0/);
+    });
+
+    it("defaults to single chunk (0:0) only when no range/bounds/chunkCount/chunks options are passed", () => {
+      const map = generateProceduralMap({ seed: 42 });
+      expect(map.chunks).toHaveLength(1);
+      expect(map.chunks[0].id).toBe("0:0");
+    });
+
+    it("auto-populates chunk.surface with valid material IDs including sand near water and rock on steep/high slopes", () => {
+      const validMaterials = new Set<number>([
+        SURFACE_MATERIAL_GRASS,
+        SURFACE_MATERIAL_DIRT,
+        SURFACE_MATERIAL_SAND,
+        SURFACE_MATERIAL_ROCK,
+      ]);
+
+      const riverChunk = generateProceduralChunk(0, 0, {
+        biome: "river",
+        carveRivers: true,
+        waterLevel: 0.6,
+        riverFrequency: 0.01,
+        riverWidth: 0.15,
+        riverDepth: 2.0,
+        resolution: 32,
+      });
+
+      expect(riverChunk.surface).toBeDefined();
+      const riverMaterials = new Set<number>();
+      for (const row of riverChunk.surface!) {
+        expect(row).toHaveLength(32);
+        for (const mat of row) {
+          expect(validMaterials.has(mat)).toBe(true);
+          riverMaterials.add(mat);
+        }
+      }
+      expect(riverMaterials.has(SURFACE_MATERIAL_SAND)).toBe(true);
+      expect(riverMaterials.has(SURFACE_MATERIAL_GRASS)).toBe(true);
+
+      const mountainChunk = generateProceduralChunk(0, 0, {
+        biome: "mountains",
+        resolution: 32,
+      });
+      expect(mountainChunk.surface).toBeDefined();
+      const mountainMaterials = new Set<number>();
+      for (const row of mountainChunk.surface!) {
+        for (const mat of row) {
+          expect(validMaterials.has(mat)).toBe(true);
+          mountainMaterials.add(mat);
+        }
+      }
+      expect(mountainMaterials.has(SURFACE_MATERIAL_ROCK)).toBe(true);
+    });
+
+    it("omits chunk.surface when paintSurfaceMaterials is false", () => {
+      const chunk = generateProceduralChunk(0, 0, { paintSurfaceMaterials: false });
+      expect(chunk.surface).toBeUndefined();
+
+      const map = generateProceduralMap({ paintSurfaceMaterials: false });
+      expect(map.chunks[0].surface).toBeUndefined();
     });
   });
 });

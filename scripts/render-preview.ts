@@ -1,10 +1,11 @@
 import sharp from "sharp";
 import fs from "fs";
+import type { MapAsset, TerrainChunkDTO } from "@villages/shared";
 import { generateProceduralMap } from "../packages/world/src/generator";
 
 fs.mkdirSync("./assets/screenshots", { recursive: true });
 
-function renderMapToImage(map: any, outPath: string) {
+function renderMapToImage(map: MapAsset, outPath: string) {
   const minX = map.bounds.minChunkX;
   const maxX = map.bounds.maxChunkX;
   const minZ = map.bounds.minChunkZ;
@@ -16,7 +17,7 @@ function renderMapToImage(map: any, outPath: string) {
   const height = numChunksZ * res;
   const buffer = Buffer.alloc(width * height * 3);
 
-  const chunkMap = new Map();
+  const chunkMap = new Map<string, TerrainChunkDTO>();
   for (const c of map.chunks) {
     chunkMap.set(`${c.x}:${c.z}`, c);
   }
@@ -36,14 +37,18 @@ function renderMapToImage(map: any, outPath: string) {
           const imgY = chunkPixelOffsetZ + (res - 1 - r);
           const pixelIndex = (imgY * width + imgX) * 3;
 
-          let red = 0, green = 0, blue = 0;
+          let red = 0,
+            green = 0,
+            blue = 0;
           if (isWater || h <= map.waterLevel) {
             const depth = Math.min(1, Math.max(0, (map.waterLevel - h) / 10));
             red = Math.round(20 + 30 * (1 - depth));
             green = Math.round(80 + 60 * (1 - depth));
             blue = Math.round(180 + 75 * (1 - depth));
           } else if (h < map.waterLevel + 1.5) {
-            red = 220; green = 205; blue = 150;
+            red = 220;
+            green = 205;
+            blue = 150;
           } else if (h < 15) {
             const t = (h - (map.waterLevel + 1.5)) / (15 - (map.waterLevel + 1.5));
             red = Math.round(60 + 60 * t);
@@ -81,9 +86,11 @@ async function main() {
     name: "Plains & River Valley",
     biome: "plains",
     seed: 12345,
-    minChunkX: 0, maxChunkX: 3,
-    minChunkZ: 0, maxChunkZ: 3,
-    enableRivers: true
+    minChunkX: 0,
+    maxChunkX: 3,
+    minChunkZ: 0,
+    maxChunkZ: 3,
+    carveRivers: true,
   });
   await renderMapToImage(plainsMap, "./assets/screenshots/procedural-plains-river.png");
 
@@ -92,8 +99,10 @@ async function main() {
     name: "Mountain Crags & Peaks",
     biome: "mountains",
     seed: 99999,
-    minChunkX: 0, maxChunkX: 3,
-    minChunkZ: 0, maxChunkZ: 3,
+    minChunkX: 0,
+    maxChunkX: 3,
+    minChunkZ: 0,
+    maxChunkZ: 3,
   });
   await renderMapToImage(mountainMap, "./assets/screenshots/procedural-mountain-peaks.png");
 
@@ -102,9 +111,11 @@ async function main() {
     name: "Mixed Biome Archipelago",
     biome: "mixed",
     seed: 424242,
-    minChunkX: 0, maxChunkX: 3,
-    minChunkZ: 0, maxChunkZ: 3,
-    enableRivers: true
+    minChunkX: 0,
+    maxChunkX: 3,
+    minChunkZ: 0,
+    maxChunkZ: 3,
+    carveRivers: true,
   });
   await renderMapToImage(mixedMap, "./assets/screenshots/procedural-mixed-world.png");
 

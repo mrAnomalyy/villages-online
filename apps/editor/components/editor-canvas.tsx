@@ -2,9 +2,16 @@
 
 import { useEffect, useRef } from "react";
 import type { MapAsset } from "@villages/shared";
+import { SURFACE_MATERIAL_COBBLESTONE, SURFACE_MATERIAL_GRASS } from "@villages/shared";
 import type * as BabylonCore from "@babylonjs/core";
 import type { Engine, Mesh, Scene, StandardMaterial } from "@babylonjs/core";
-import { buildTerrainScene, getChunkAt, getChunkResolution, getHeightAt } from "@villages/world";
+import {
+  buildTerrainScene,
+  getChunkAt,
+  getChunkResolution,
+  getHeightAt,
+  SURFACE_MATERIAL_COLORS,
+} from "@villages/world";
 
 type TerrainPick = {
   chunkId: string;
@@ -19,14 +26,17 @@ type TerrainPick = {
 
 type Props = {
   map: MapAsset;
-  mode: "chunk" | "terrain" | "water" | "npc";
+  mode: "chunk" | "terrain" | "water" | "surface" | "npc";
   brushRadius: number;
+  surfaceMaterial?: number;
   selectedChunkId: string | null;
   selectedNpcId: string | null;
   spacePressed: boolean;
   onTerrainPick: (pick: TerrainPick) => void;
   onNpcPick: (npcId: string) => void;
   onCameraHeadingChange: (headingDegrees: number) => void;
+  onStrokeStart?: () => void;
+  onStrokeEnd?: () => void;
 };
 
 type BabylonCoreModule = typeof BabylonCore;
@@ -53,27 +63,34 @@ export function EditorCanvas({
   map,
   mode,
   brushRadius,
+  surfaceMaterial = SURFACE_MATERIAL_COBBLESTONE,
   selectedChunkId,
   selectedNpcId,
   spacePressed,
   onTerrainPick,
   onNpcPick,
   onCameraHeadingChange,
+  onStrokeStart,
+  onStrokeEnd,
 }: Props) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const mapRef = useRef(map);
   const modeRef = useRef(mode);
   const brushRadiusRef = useRef(brushRadius);
+  const surfaceMaterialRef = useRef(surfaceMaterial);
   const selectedChunkIdRef = useRef(selectedChunkId);
   const selectedNpcIdRef = useRef(selectedNpcId);
   const spacePressedRef = useRef(spacePressed);
   const onTerrainPickRef = useRef(onTerrainPick);
   const onNpcPickRef = useRef(onNpcPick);
   const onCameraHeadingChangeRef = useRef(onCameraHeadingChange);
+  const onStrokeStartRef = useRef(onStrokeStart);
+  const onStrokeEndRef = useRef(onStrokeEnd);
   const sceneHandlesRef = useRef<SceneHandles | null>(null);
   const hoverPickRef = useRef<TerrainPick | null>(null);
   const renderedMapRef = useRef<MapAsset | null>(null);
   const leftPointerDownRef = useRef(false);
+  const strokeActiveRef = useRef(false);
   const panningRef = useRef(false);
   const lastPointerPositionRef = useRef<{ x: number; y: number } | null>(null);
   const lastPaintAtRef = useRef(0);
@@ -90,22 +107,28 @@ export function EditorCanvas({
     mapRef.current = map;
     modeRef.current = mode;
     brushRadiusRef.current = brushRadius;
+    surfaceMaterialRef.current = surfaceMaterial;
     selectedChunkIdRef.current = selectedChunkId;
     selectedNpcIdRef.current = selectedNpcId;
     spacePressedRef.current = spacePressed;
     onTerrainPickRef.current = onTerrainPick;
     onNpcPickRef.current = onNpcPick;
     onCameraHeadingChangeRef.current = onCameraHeadingChange;
+    onStrokeStartRef.current = onStrokeStart;
+    onStrokeEndRef.current = onStrokeEnd;
   }, [
     brushRadius,
     map,
     mode,
     onCameraHeadingChange,
     onNpcPick,
+    onStrokeEnd,
+    onStrokeStart,
     onTerrainPick,
     selectedChunkId,
     selectedNpcId,
     spacePressed,
+    surfaceMaterial,
   ]);
 
   useEffect(() => {
@@ -128,7 +151,7 @@ export function EditorCanvas({
     }
 
     syncSelectionState(handles);
-  }, [map, mode, brushRadius, selectedChunkId, selectedNpcId]);
+  }, [map, mode, brushRadius, surfaceMaterial, selectedChunkId, selectedNpcId]);
 
   useEffect(() => {
     let engine: Engine | null = null;
@@ -317,8 +340,12 @@ export function EditorCanvas({
         camera.target.addInPlace(forward.scale(deltaY * scale));
       };
 
-      const handleMouseDown = (event: MouseEvent) => {
+      const handleMouseDown = (event: MouseEvent | PointerEvent) => {
         if (event.button !== 0) {
+          return;
+        }
+
+        if (leftPointerDownRef.current) {
           return;
         }
 
@@ -341,6 +368,15 @@ export function EditorCanvas({
         }
 
         leftPointerDownRef.current = true;
+        if (
+          modeRef.current === "terrain" ||
+          modeRef.current === "water" ||
+          modeRef.current === "surface"
+        ) {
+          strokeActiveRef.current = true;
+          onStrokeStartRef.current?.();
+        }
+
         const pick = activeScene.pick(pointerPosition.x, pointerPosition.y);
         if (!pick?.hit || !pick.pickedMesh) {
           return;
@@ -370,6 +406,11 @@ export function EditorCanvas({
       const handleMouseUp = (event: MouseEvent) => {
         if (event.button !== 0) {
           return;
+        }
+
+        if (strokeActiveRef.current) {
+          strokeActiveRef.current = false;
+          onStrokeEndRef.current?.();
         }
 
         leftPointerDownRef.current = false;
@@ -405,6 +446,10 @@ export function EditorCanvas({
       };
 
       const resetPointerState = () => {
+        if (strokeActiveRef.current) {
+          strokeActiveRef.current = false;
+          onStrokeEndRef.current?.();
+        }
         leftPointerDownRef.current = false;
         panningRef.current = false;
         lastPointerPositionRef.current = null;
@@ -488,6 +533,9 @@ export function EditorCanvas({
       };
 
       canvasRef.current.addEventListener("wheel", wheel, { passive: false });
+      window.addEventListener("pointerdown", handleMouseDown, true);
+      window.addEventListener("pointermove", handleMouseMove, true);
+      window.addEventListener("pointerup", handleMouseUp, true);
       window.addEventListener("mousedown", handleMouseDown, true);
       window.addEventListener("mousemove", handleMouseMove, true);
       window.addEventListener("mouseup", handleMouseUp, true);
@@ -511,7 +559,9 @@ export function EditorCanvas({
         if (
           leftPointerDownRef.current &&
           !panningRef.current &&
-          (modeRef.current === "terrain" || modeRef.current === "water") &&
+          (modeRef.current === "terrain" ||
+            modeRef.current === "water" ||
+            modeRef.current === "surface") &&
           hoverPickRef.current
         ) {
           const now = performance.now();
@@ -528,6 +578,9 @@ export function EditorCanvas({
 
       return () => {
         canvasRef.current?.removeEventListener("wheel", wheel);
+        window.removeEventListener("pointerdown", handleMouseDown, true);
+        window.removeEventListener("pointermove", handleMouseMove, true);
+        window.removeEventListener("pointerup", handleMouseUp, true);
         window.removeEventListener("mousedown", handleMouseDown, true);
         window.removeEventListener("mousemove", handleMouseMove, true);
         window.removeEventListener("mouseup", handleMouseUp, true);
@@ -686,7 +739,9 @@ export function EditorCanvas({
     const activeMap = mapRef.current;
     const currentMode = modeRef.current;
 
-    const shouldShowPreview = hoverPick && (currentMode === "terrain" || currentMode === "water");
+    const shouldShowPreview =
+      hoverPick &&
+      (currentMode === "terrain" || currentMode === "water" || currentMode === "surface");
     if (!shouldShowPreview || !hoverPick) {
       handles.brushPreview?.dispose();
       handles.brushPreview = null;
@@ -720,9 +775,19 @@ export function EditorCanvas({
     if (currentMode === "terrain") {
       handles.brushPreviewMaterial.diffuseColor = new Color3(0.53, 0.92, 0.94);
       handles.brushPreviewMaterial.emissiveColor = new Color3(0.14, 0.32, 0.35);
-    } else {
+    } else if (currentMode === "water") {
       handles.brushPreviewMaterial.diffuseColor = new Color3(0.25, 0.48, 0.86);
       handles.brushPreviewMaterial.emissiveColor = new Color3(0.08, 0.16, 0.34);
+    } else if (currentMode === "surface") {
+      const activeMat = surfaceMaterialRef.current;
+      const rgb =
+        SURFACE_MATERIAL_COLORS[activeMat] ?? SURFACE_MATERIAL_COLORS[SURFACE_MATERIAL_GRASS];
+      handles.brushPreviewMaterial.diffuseColor = new Color3(rgb[0], rgb[1], rgb[2]);
+      handles.brushPreviewMaterial.emissiveColor = new Color3(
+        rgb[0] * 0.3,
+        rgb[1] * 0.3,
+        rgb[2] * 0.3
+      );
     }
   }
 }

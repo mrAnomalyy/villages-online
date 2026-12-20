@@ -1,23 +1,48 @@
 "use client";
 
-import { useEffect, useMemo, useState, type CSSProperties } from "react";
-import type { MapAsset, MapNpcDefinition, NpcBehavior } from "@villages/shared";
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import type { MapAsset, MapNpcDefinition, NpcBehavior, SurfaceMaterialId } from "@villages/shared";
+import {
+  SURFACE_MATERIAL_COBBLESTONE,
+  SURFACE_MATERIAL_GRASS,
+  SURFACE_MATERIALS,
+} from "@villages/shared";
 import {
   addChunk,
   appendPatrolPoint,
+  canRedo,
+  canUndo,
+  createHistoryState,
   createNpcDefinition,
   deleteNpcDefinition,
+  diffMapHeights,
+  diffMapSurface,
+  diffMapWater,
   getChunkById,
   getHeightAt,
+  paintSurface,
   paintWater,
+  pushTransaction,
+  redo,
   removeChunk,
   removePatrolPoint,
   sculptTerrain,
+  undo,
   updateNpcDefinition,
+  type HistoryState,
 } from "@villages/world";
 import { EditorCanvas } from "./editor-canvas";
 
-type Mode = "chunk" | "terrain" | "water" | "npc";
+type Mode = "chunk" | "terrain" | "water" | "surface" | "npc";
+
+type CloudMapItem = {
+  id: string;
+  name: string;
+  owner_id: string | null;
+  chunk_count?: number;
+  chunkCount?: number;
+  updated_at: string | Date;
+};
 
 const DEFAULT_MAP_ID = "starter-valley";
 const CARDINAL_DIRECTIONS = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"] as const;
@@ -75,6 +100,99 @@ function setNpcBehavior(npc: MapNpcDefinition, nextType: NpcBehavior["type"]): N
   };
 }
 
+// Caps the undo/redo stack depth to bound client memory usage during long editing sessions.
+const MAX_UNDO_HISTORY_DEPTH = 50;
+
+function getSurfaceMaterialName(id: SurfaceMaterialId): string {
+  return SURFACE_MATERIALS.find((material) => material.id === id)?.name ?? "Surface";
+}
+
+type SurfaceMaterialPanelProps = {
+  surfaceMaterial: SurfaceMaterialId;
+  shiftPressed: boolean;
+  brushRadius: number;
+  surfaceOpacity: number;
+  surfaceHardness: number;
+  onSelectMaterial: (id: SurfaceMaterialId) => void;
+  onBrushRadiusChange: (radius: number) => void;
+  onOpacityChange: (opacity: number) => void;
+  onHardnessChange: (hardness: number) => void;
+};
+
+function SurfaceMaterialPanel({
+  surfaceMaterial,
+  shiftPressed,
+  brushRadius,
+  surfaceOpacity,
+  surfaceHardness,
+  onSelectMaterial,
+  onBrushRadiusChange,
+  onOpacityChange,
+  onHardnessChange,
+}: SurfaceMaterialPanelProps) {
+  return (
+    <div className="compact-panel" data-testid="surface-panel">
+      <div className="panel-row">
+        <strong>Surface Materials</strong>
+        <span className="meta">
+          {shiftPressed ? "Meadow (Shift)" : getSurfaceMaterialName(surfaceMaterial)}
+        </span>
+      </div>
+      <div className="surface-palette-grid">
+        {SURFACE_MATERIALS.map((mat) => (
+          <button
+            key={mat.id}
+            className="palette-button"
+            data-active={!shiftPressed && surfaceMaterial === mat.id}
+            data-testid={`surface-material-${mat.name.toLowerCase()}`}
+            onClick={() => onSelectMaterial(mat.id)}
+          >
+            <span className="material-swatch" style={{ backgroundColor: mat.color }} />
+            <span>{mat.name}</span>
+          </button>
+        ))}
+      </div>
+      <label>
+        Brush Radius ({brushRadius})
+        <input
+          type="range"
+          min="0"
+          max="6"
+          value={brushRadius}
+          onChange={(event) => onBrushRadiusChange(Number(event.target.value))}
+        />
+      </label>
+      <label>
+        Opacity ({Math.round(surfaceOpacity * 100)}%)
+        <input
+          type="range"
+          min="0.1"
+          max="1.0"
+          step="0.05"
+          value={surfaceOpacity}
+          onChange={(event) => onOpacityChange(Number(event.target.value))}
+        />
+      </label>
+      <label>
+        Hardness ({Math.round(surfaceHardness * 100)}%)
+        <input
+          type="range"
+          min="0.1"
+          max="1.0"
+          step="0.05"
+          value={surfaceHardness}
+          onChange={(event) => onHardnessChange(Number(event.target.value))}
+        />
+      </label>
+      <p className="meta">
+        {shiftPressed
+          ? "Shift held: Erasing to meadow."
+          : "Hold `Shift` or select Grass to erase to meadow."}
+      </p>
+    </div>
+  );
+}
+
 export function MapEditorShell() {
   const [map, setMap] = useState<MapAsset | null>(null);
   const [selectedChunkId, setSelectedChunkId] = useState<string | null>(null);
@@ -85,6 +203,12 @@ export function MapEditorShell() {
   const [terrainDelta, setTerrainDelta] = useState<1 | -1>(1);
   const [paintWaterValue, setPaintWaterValue] = useState(true);
   const [npcClickMode, setNpcClickMode] = useState<"move" | "patrol">("move");
+  const [surfaceMaterial, setSurfaceMaterial] = useState<SurfaceMaterialId>(
+    SURFACE_MATERIAL_COBBLESTONE
+  );
+  const [surfaceOpacity, setSurfaceOpacity] = useState(1);
+  const [surfaceHardness, setSurfaceHardness] = useState(1);
+  const [shiftPressed, setShiftPressed] = useState(false);
   const [status, setStatus] = useState("Loading published map...");
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -92,6 +216,43 @@ export function MapEditorShell() {
   const [controlsCollapsed, setControlsCollapsed] = useState(false);
   const [spacePressed, setSpacePressed] = useState(false);
   const [altPressed, setAltPressed] = useState(false);
+  const [mapsModalOpen, setMapsModalOpen] = useState(false);
+  const [cloudMaps, setCloudMaps] = useState<CloudMapItem[]>([]);
+  const [loadingMaps, setLoadingMaps] = useState(false);
+  const [mapsError, setMapsError] = useState<string | null>(null);
+  const [cloudSaving, setCloudSaving] = useState(false);
+  const [history, setHistory] = useState<HistoryState>(createHistoryState(MAX_UNDO_HISTORY_DEPTH));
+  const strokeStartMapRef = useRef<MapAsset | null>(null);
+  const mapRef = useRef<MapAsset | null>(null);
+  const historyRef = useRef<HistoryState>(history);
+  mapRef.current = map;
+  historyRef.current = history;
+
+  const handleUndo = () => {
+    if (!mapRef.current || !canUndo(historyRef.current)) {
+      return;
+    }
+    const result = undo(mapRef.current, historyRef.current);
+    if (result) {
+      setMap(result.map);
+      setHistory(result.state);
+      setDirty(true);
+      setStatus(`Undo: ${result.transaction.description ?? result.transaction.type}`);
+    }
+  };
+
+  const handleRedo = () => {
+    if (!mapRef.current || !canRedo(historyRef.current)) {
+      return;
+    }
+    const result = redo(mapRef.current, historyRef.current);
+    if (result) {
+      setMap(result.map);
+      setHistory(result.state);
+      setDirty(true);
+      setStatus(`Redo: ${result.transaction.description ?? result.transaction.type}`);
+    }
+  };
 
   useEffect(() => {
     void (async () => {
@@ -113,10 +274,30 @@ export function MapEditorShell() {
         return;
       }
 
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "z") {
+        event.preventDefault();
+        if (event.shiftKey) {
+          handleRedo();
+        } else {
+          handleUndo();
+        }
+        return;
+      }
+
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "y") {
+        event.preventDefault();
+        handleRedo();
+        return;
+      }
+
       if (event.code === "Space") {
         event.preventDefault();
         setSpacePressed(true);
         return;
+      }
+
+      if (event.shiftKey || event.key === "Shift") {
+        setShiftPressed(true);
       }
 
       if (event.altKey || event.code === "AltLeft" || event.code === "AltRight") {
@@ -137,6 +318,9 @@ export function MapEditorShell() {
       } else if (key === "e") {
         event.preventDefault();
         setMode("water");
+      } else if (key === "r") {
+        event.preventDefault();
+        setMode("surface");
       } else if (key === "n") {
         event.preventDefault();
         setMode("npc");
@@ -150,11 +334,18 @@ export function MapEditorShell() {
       if (!event.altKey && (event.code === "AltLeft" || event.code === "AltRight")) {
         setAltPressed(false);
       }
+      if (
+        !event.shiftKey &&
+        (event.key === "Shift" || event.code === "ShiftLeft" || event.code === "ShiftRight")
+      ) {
+        setShiftPressed(false);
+      }
     };
 
     const blur = () => {
       setSpacePressed(false);
       setAltPressed(false);
+      setShiftPressed(false);
     };
 
     window.addEventListener("keydown", keydown, true);
@@ -185,6 +376,58 @@ export function MapEditorShell() {
     setMap(nextMap);
     setDirty(true);
     setStatus(nextStatus);
+  };
+
+  const handleStrokeStart = () => {
+    strokeStartMapRef.current = mapRef.current;
+  };
+
+  const handleStrokeEnd = () => {
+    const before = strokeStartMapRef.current;
+    const current = mapRef.current;
+    strokeStartMapRef.current = null;
+    if (!before || !current) {
+      return;
+    }
+
+    if (mode === "terrain") {
+      const changes = diffMapHeights(before, current);
+      if (changes.length > 0) {
+        const totalVertices = changes.reduce((acc, c) => acc + c.cells.length, 0);
+        setHistory((prev) =>
+          pushTransaction(prev, {
+            type: "sculpt_terrain",
+            changes,
+            description: `Sculpt terrain (${totalVertices} vertices)`,
+          })
+        );
+      }
+    } else if (mode === "water") {
+      const changes = diffMapWater(before, current);
+      if (changes.length > 0) {
+        const totalCells = changes.reduce((acc, c) => acc + c.cells.length, 0);
+        setHistory((prev) =>
+          pushTransaction(prev, {
+            type: "paint_water",
+            changes,
+            description: `Paint water (${totalCells} cells)`,
+          })
+        );
+      }
+    } else if (mode === "surface") {
+      const changes = diffMapSurface(before, current);
+      if (changes.length > 0) {
+        const totalCells = changes.reduce((acc, c) => acc + c.cells.length, 0);
+        const targetMaterial = shiftPressed ? SURFACE_MATERIAL_GRASS : surfaceMaterial;
+        setHistory((prev) =>
+          pushTransaction(prev, {
+            type: "paint_surface",
+            changes,
+            description: `Paint ${getSurfaceMaterialName(targetMaterial)} (${totalCells} cells)`,
+          })
+        );
+      }
+    }
   };
 
   const handleTerrainPick = (pick: TerrainPick) => {
@@ -221,6 +464,22 @@ export function MapEditorShell() {
       return;
     }
 
+    if (mode === "surface") {
+      const targetMaterial = shiftPressed ? SURFACE_MATERIAL_GRASS : surfaceMaterial;
+      applyMapUpdate(
+        paintSurface(map, {
+          worldX: pick.worldX,
+          worldZ: pick.worldZ,
+          radius: brushRadius,
+          materialId: targetMaterial,
+          opacity: surfaceOpacity,
+          hardness: surfaceHardness,
+        }),
+        `Painted ${getSurfaceMaterialName(targetMaterial)} at ${pick.chunkId}:${pick.column},${pick.row}.`
+      );
+      return;
+    }
+
     if (mode === "npc") {
       const snappedPosition = {
         x: pick.worldX,
@@ -234,22 +493,49 @@ export function MapEditorShell() {
           label: `NPC ${map.npcs.length + 1}`,
         });
         setSelectedNpcId(created.npc.id);
+        setHistory((prev) =>
+          pushTransaction(prev, {
+            type: "npc_mutate",
+            newNpc: created.npc,
+            description: `Create ${created.npc.label}`,
+          })
+        );
         applyMapUpdate(created.map, `Created ${created.npc.label}.`);
         return;
       }
 
       if (npcClickMode === "patrol") {
-        applyMapUpdate(
-          appendPatrolPoint(map, selectedNpcId, snappedPosition),
-          `Added patrol point for ${selectedNpc?.label ?? selectedNpcId}.`
-        );
+        const oldNpc = selectedNpc;
+        const nextMap = appendPatrolPoint(map, selectedNpcId, snappedPosition);
+        const updatedNpc = nextMap.npcs.find((n) => n.id === selectedNpcId);
+        if (oldNpc && updatedNpc) {
+          setHistory((prev) =>
+            pushTransaction(prev, {
+              type: "npc_mutate",
+              oldNpc,
+              newNpc: updatedNpc,
+              description: `Add patrol point for ${oldNpc.label}`,
+            })
+          );
+        }
+        applyMapUpdate(nextMap, `Added patrol point for ${selectedNpc?.label ?? selectedNpcId}.`);
         return;
       }
 
-      applyMapUpdate(
-        updateNpcDefinition(map, selectedNpcId, { position: snappedPosition }),
-        `Moved ${selectedNpc?.label ?? selectedNpcId}.`
-      );
+      const oldNpc = selectedNpc;
+      const nextMap = updateNpcDefinition(map, selectedNpcId, { position: snappedPosition });
+      const updatedNpc = nextMap.npcs.find((n) => n.id === selectedNpcId);
+      if (oldNpc && updatedNpc) {
+        setHistory((prev) =>
+          pushTransaction(prev, {
+            type: "npc_mutate",
+            oldNpc,
+            newNpc: updatedNpc,
+            description: `Move ${oldNpc.label}`,
+          })
+        );
+      }
+      applyMapUpdate(nextMap, `Moved ${selectedNpc?.label ?? selectedNpcId}.`);
       return;
     }
 
@@ -260,16 +546,45 @@ export function MapEditorShell() {
     if (!map || !selectedChunk) {
       return;
     }
+    const before = map;
     const next = addChunk(map, selectedChunk.x + dx, selectedChunk.z + dz);
+    const added = next.chunks.find(
+      (chunk) => chunk.x === selectedChunk.x + dx && chunk.z === selectedChunk.z + dz
+    );
+    if (added) {
+      setHistory((prev) =>
+        pushTransaction(prev, {
+          type: "add_chunk",
+          chunk: added,
+          previousBounds: before.bounds,
+          newBounds: next.bounds,
+          description: `Add chunk ${added.id}`,
+        })
+      );
+    }
     setSelectedChunkId(`${selectedChunk.x + dx}:${selectedChunk.z + dz}`);
     applyMapUpdate(next, "Added adjacent chunk.");
   };
 
   const handleChunkRemoval = () => {
-    if (!map || !selectedChunkId) {
+    if (!map || !selectedChunkId || map.chunks.length <= 1) {
       return;
     }
+    const chunkToRemove = map.chunks.find((chunk) => chunk.id === selectedChunkId);
+    if (!chunkToRemove) {
+      return;
+    }
+    const before = map;
     const next = removeChunk(map, selectedChunkId);
+    setHistory((prev) =>
+      pushTransaction(prev, {
+        type: "remove_chunk",
+        chunk: chunkToRemove,
+        previousBounds: before.bounds,
+        newBounds: next.bounds,
+        description: `Remove chunk ${selectedChunkId}`,
+      })
+    );
     setSelectedChunkId(next.chunks[0]?.id ?? null);
     applyMapUpdate(next, `Removed chunk ${selectedChunkId}.`);
   };
@@ -293,6 +608,13 @@ export function MapEditorShell() {
     const created = createNpcDefinition(map, { position });
     setSelectedNpcId(created.npc.id);
     setMode("npc");
+    setHistory((prev) =>
+      pushTransaction(prev, {
+        type: "npc_mutate",
+        newNpc: created.npc,
+        description: `Create ${created.npc.label}`,
+      })
+    );
     applyMapUpdate(created.map, `Created ${created.npc.label}.`);
   };
 
@@ -320,6 +642,73 @@ export function MapEditorShell() {
     }
   };
 
+  const handleOpenMapsModal = async () => {
+    setMapsModalOpen(true);
+    setLoadingMaps(true);
+    setMapsError(null);
+    try {
+      const list = await readJson<CloudMapItem[]>("/api/maps");
+      setCloudMaps(list);
+    } catch (err) {
+      setMapsError(err instanceof Error ? err.message : "Failed to load cloud maps.");
+    } finally {
+      setLoadingMaps(false);
+    }
+  };
+
+  const handleRefreshMaps = async () => {
+    setLoadingMaps(true);
+    setMapsError(null);
+    try {
+      const list = await readJson<CloudMapItem[]>("/api/maps");
+      setCloudMaps(list);
+    } catch (err) {
+      setMapsError(err instanceof Error ? err.message : "Failed to load cloud maps.");
+    } finally {
+      setLoadingMaps(false);
+    }
+  };
+
+  const handleOpenMapAsset = async (mapId: string) => {
+    try {
+      setStatus(`Loading map ${mapId}...`);
+      const loaded = await readJson<MapAsset>(`/api/maps/${mapId}`);
+      setMap(loaded);
+      setHistory(createHistoryState(MAX_UNDO_HISTORY_DEPTH));
+      strokeStartMapRef.current = null;
+      setSelectedChunkId(loaded.chunks[0]?.id ?? null);
+      setSelectedNpcId(loaded.npcs[0]?.id ?? null);
+      setDirty(false);
+      setStatus(`Loaded ${loaded.name} (${mapId}).`);
+      setMapsModalOpen(false);
+    } catch (err) {
+      setMapsError(err instanceof Error ? err.message : "Failed to open map.");
+    }
+  };
+
+  const handleSaveToCloud = async () => {
+    if (!map) {
+      return;
+    }
+    setCloudSaving(true);
+    setStatus("Saving map to cloud...");
+    try {
+      await readJson<{ success: boolean; mapId: string }>("/api/maps", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ map }),
+      });
+      setDirty(false);
+      setStatus(`Saved ${map.name} to cloud.`);
+      const list = await readJson<CloudMapItem[]>("/api/maps");
+      setCloudMaps(list);
+    } catch (err) {
+      setMapsError(err instanceof Error ? err.message : "Cloud save failed.");
+    } finally {
+      setCloudSaving(false);
+    }
+  };
+
   if (!map) {
     return (
       <main className="editor-page">
@@ -338,6 +727,14 @@ export function MapEditorShell() {
               <strong>Villages Editor</strong>
             </div>
             <div className="toolbar-actions">
+              <button
+                type="button"
+                className="secondary-button"
+                data-testid="cloud-maps-button"
+                onClick={() => void handleOpenMapsModal()}
+              >
+                Maps
+              </button>
               <button
                 className="secondary-button"
                 onClick={() => setControlsCollapsed((value) => !value)}
@@ -360,6 +757,28 @@ export function MapEditorShell() {
               </button>
             </div>
           </div>
+          <div className="history-toolbar-row">
+            <button
+              className="history-button"
+              data-testid="undo-button"
+              disabled={!canUndo(history)}
+              onClick={handleUndo}
+              title="Undo (⌘Z / Ctrl+Z)"
+            >
+              <span>↶</span> Undo{" "}
+              {history.undoStack.length > 0 ? `(${history.undoStack.length})` : ""}
+            </button>
+            <button
+              className="history-button"
+              data-testid="redo-button"
+              disabled={!canRedo(history)}
+              onClick={handleRedo}
+              title="Redo (⇧⌘Z / Ctrl+Y)"
+            >
+              <span>↷</span> Redo{" "}
+              {history.redoStack.length > 0 ? `(${history.redoStack.length})` : ""}
+            </button>
+          </div>
           <p className="toolbar-status">{status}</p>
           {!controlsCollapsed ? (
             <div className="floating-toolbar-body">
@@ -374,6 +793,7 @@ export function MapEditorShell() {
                       ["chunk", "C"],
                       ["terrain", "Q"],
                       ["water", "E"],
+                      ["surface", "R"],
                       ["npc", "N"],
                     ] as const
                   ).map(([nextMode, key]) => (
@@ -381,6 +801,7 @@ export function MapEditorShell() {
                       key={nextMode}
                       className="mode-button"
                       data-active={mode === nextMode}
+                      data-testid={`mode-${nextMode}`}
                       onClick={() => setMode(nextMode)}
                     >
                       <span>{nextMode}</span>
@@ -389,6 +810,20 @@ export function MapEditorShell() {
                   ))}
                 </div>
               </div>
+
+              {mode === "surface" ? (
+                <SurfaceMaterialPanel
+                  surfaceMaterial={surfaceMaterial}
+                  shiftPressed={shiftPressed}
+                  brushRadius={brushRadius}
+                  surfaceOpacity={surfaceOpacity}
+                  surfaceHardness={surfaceHardness}
+                  onSelectMaterial={setSurfaceMaterial}
+                  onBrushRadiusChange={setBrushRadius}
+                  onOpacityChange={setSurfaceOpacity}
+                  onHardnessChange={setSurfaceHardness}
+                />
+              ) : null}
 
               <div className="compact-panel">
                 <div className="panel-row">
@@ -571,10 +1006,18 @@ export function MapEditorShell() {
                     <button
                       className="danger-button"
                       onClick={() => {
-                        applyMapUpdate(
-                          deleteNpcDefinition(map, selectedNpc.id),
-                          `Deleted ${selectedNpc.label}.`
-                        );
+                        const oldNpc = selectedNpc;
+                        const nextMap = deleteNpcDefinition(map, selectedNpc.id);
+                        if (oldNpc) {
+                          setHistory((prev) =>
+                            pushTransaction(prev, {
+                              type: "npc_mutate",
+                              oldNpc,
+                              description: `Delete ${oldNpc.label}`,
+                            })
+                          );
+                        }
+                        applyMapUpdate(nextMap, `Deleted ${selectedNpc.label}.`);
                         setSelectedNpcId(
                           map.npcs.find((npc) => npc.id !== selectedNpc.id)?.id ?? null
                         );
@@ -591,11 +1034,15 @@ export function MapEditorShell() {
                 <div className="hotkey-grid">
                   <span>`Q` terrain</span>
                   <span>`E` water</span>
+                  <span>`R` surface</span>
                   <span>`C` chunks</span>
                   <span>`N` NPC</span>
                   <span>`WASD` pan</span>
                   <span>`Space` pan</span>
                   <span>`Alt` invert</span>
+                  <span>`Shift` erase</span>
+                  <span>`⌘Z` undo</span>
+                  <span>`⇧⌘Z` redo</span>
                 </div>
               </div>
             </div>
@@ -623,6 +1070,7 @@ export function MapEditorShell() {
           map={map}
           mode={mode}
           brushRadius={brushRadius}
+          surfaceMaterial={shiftPressed ? SURFACE_MATERIAL_GRASS : surfaceMaterial}
           selectedChunkId={selectedChunkId}
           selectedNpcId={selectedNpcId}
           spacePressed={spacePressed}
@@ -633,6 +1081,8 @@ export function MapEditorShell() {
             setStatus(`Selected NPC ${npcId}.`);
           }}
           onCameraHeadingChange={setCameraHeading}
+          onStrokeStart={handleStrokeStart}
+          onStrokeEnd={handleStrokeEnd}
         />
 
         <div className="legend legend-overlay">
@@ -642,6 +1092,94 @@ export function MapEditorShell() {
             patrol points.
           </span>
         </div>
+
+        {mapsModalOpen ? (
+          <div
+            className="modal-backdrop"
+            data-testid="cloud-maps-modal"
+            onClick={() => setMapsModalOpen(false)}
+          >
+            <div className="cloud-maps-modal" onClick={(e) => e.stopPropagation()}>
+              <div className="modal-header">
+                <div>
+                  <p className="eyebrow">World Persistence</p>
+                  <h2>Cloud Maps Browser</h2>
+                </div>
+                <button
+                  type="button"
+                  className="close-button"
+                  data-testid="close-maps-modal-button"
+                  onClick={() => setMapsModalOpen(false)}
+                >
+                  ✕
+                </button>
+              </div>
+
+              <div className="modal-toolbar">
+                <button
+                  type="button"
+                  className="primary-button"
+                  data-testid="save-to-cloud-button"
+                  disabled={cloudSaving}
+                  onClick={() => void handleSaveToCloud()}
+                >
+                  {cloudSaving ? "Saving..." : "Save to Cloud"}
+                </button>
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={() => void handleRefreshMaps()}
+                >
+                  Refresh
+                </button>
+              </div>
+
+              <div className="modal-content-area">
+                {loadingMaps ? (
+                  <div className="modal-status">Fetching cloud maps...</div>
+                ) : mapsError ? (
+                  <div className="error-box">{mapsError}</div>
+                ) : cloudMaps.length === 0 ? (
+                  <div className="modal-status">No saved cloud maps found.</div>
+                ) : (
+                  <div className="map-card-grid">
+                    {cloudMaps.map((item) => {
+                      const chunkCount = item.chunkCount ?? item.chunk_count ?? 1;
+                      const dateStr = item.updated_at
+                        ? new Date(item.updated_at).toLocaleDateString()
+                        : "Recently";
+
+                      return (
+                        <div key={item.id} className="map-card" data-testid={`map-card-${item.id}`}>
+                          <div className="map-card-body">
+                            <strong>{item.name}</strong>
+                            <span className="map-card-id">{item.id}</span>
+                            <div className="map-card-meta">
+                              <span>
+                                {chunkCount} {chunkCount === 1 ? "chunk" : "chunks"}
+                              </span>
+                              <span>Modified: {dateStr}</span>
+                            </div>
+                          </div>
+                          <div className="map-card-actions">
+                            <button
+                              type="button"
+                              className="primary-button"
+                              data-testid={`open-map-${item.id}`}
+                              onClick={() => void handleOpenMapAsset(item.id)}
+                            >
+                              Open
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        ) : null}
       </section>
     </main>
   );

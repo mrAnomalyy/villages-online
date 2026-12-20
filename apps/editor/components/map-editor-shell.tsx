@@ -2,7 +2,11 @@
 
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { MapAsset, MapNpcDefinition, NpcBehavior, SurfaceMaterialId } from "@villages/shared";
-import { SURFACE_MATERIAL_COBBLESTONE, SURFACE_MATERIALS } from "@villages/shared";
+import {
+  SURFACE_MATERIAL_COBBLESTONE,
+  SURFACE_MATERIAL_GRASS,
+  SURFACE_MATERIALS,
+} from "@villages/shared";
 import {
   addChunk,
   appendPatrolPoint,
@@ -90,6 +94,96 @@ function setNpcBehavior(npc: MapNpcDefinition, nextType: NpcBehavior["type"]): N
 // Caps the undo/redo stack depth to bound client memory usage during long editing sessions.
 const MAX_UNDO_HISTORY_DEPTH = 50;
 
+function getSurfaceMaterialName(id: SurfaceMaterialId): string {
+  return SURFACE_MATERIALS.find((material) => material.id === id)?.name ?? "Surface";
+}
+
+type SurfaceMaterialPanelProps = {
+  surfaceMaterial: SurfaceMaterialId;
+  shiftPressed: boolean;
+  brushRadius: number;
+  surfaceOpacity: number;
+  surfaceHardness: number;
+  onSelectMaterial: (id: SurfaceMaterialId) => void;
+  onBrushRadiusChange: (radius: number) => void;
+  onOpacityChange: (opacity: number) => void;
+  onHardnessChange: (hardness: number) => void;
+};
+
+function SurfaceMaterialPanel({
+  surfaceMaterial,
+  shiftPressed,
+  brushRadius,
+  surfaceOpacity,
+  surfaceHardness,
+  onSelectMaterial,
+  onBrushRadiusChange,
+  onOpacityChange,
+  onHardnessChange,
+}: SurfaceMaterialPanelProps) {
+  return (
+    <div className="compact-panel" data-testid="surface-panel">
+      <div className="panel-row">
+        <strong>Surface Materials</strong>
+        <span className="meta">
+          {shiftPressed ? "Meadow (Shift)" : getSurfaceMaterialName(surfaceMaterial)}
+        </span>
+      </div>
+      <div className="surface-palette-grid">
+        {SURFACE_MATERIALS.map((mat) => (
+          <button
+            key={mat.id}
+            className="palette-button"
+            data-active={!shiftPressed && surfaceMaterial === mat.id}
+            data-testid={`surface-material-${mat.name.toLowerCase()}`}
+            onClick={() => onSelectMaterial(mat.id)}
+          >
+            <span className="material-swatch" style={{ backgroundColor: mat.color }} />
+            <span>{mat.name}</span>
+          </button>
+        ))}
+      </div>
+      <label>
+        Brush Radius ({brushRadius})
+        <input
+          type="range"
+          min="0"
+          max="6"
+          value={brushRadius}
+          onChange={(event) => onBrushRadiusChange(Number(event.target.value))}
+        />
+      </label>
+      <label>
+        Opacity ({Math.round(surfaceOpacity * 100)}%)
+        <input
+          type="range"
+          min="0.1"
+          max="1.0"
+          step="0.05"
+          value={surfaceOpacity}
+          onChange={(event) => onOpacityChange(Number(event.target.value))}
+        />
+      </label>
+      <label>
+        Hardness ({Math.round(surfaceHardness * 100)}%)
+        <input
+          type="range"
+          min="0.1"
+          max="1.0"
+          step="0.05"
+          value={surfaceHardness}
+          onChange={(event) => onHardnessChange(Number(event.target.value))}
+        />
+      </label>
+      <p className="meta">
+        {shiftPressed
+          ? "Shift held: Erasing to meadow."
+          : "Hold `Shift` or select Grass to erase to meadow."}
+      </p>
+    </div>
+  );
+}
+
 export function MapEditorShell() {
   const [map, setMap] = useState<MapAsset | null>(null);
   const [selectedChunkId, setSelectedChunkId] = useState<string | null>(null);
@@ -113,9 +207,7 @@ export function MapEditorShell() {
   const [controlsCollapsed, setControlsCollapsed] = useState(false);
   const [spacePressed, setSpacePressed] = useState(false);
   const [altPressed, setAltPressed] = useState(false);
-  const [history, setHistory] = useState<HistoryState>(
-    createHistoryState(MAX_UNDO_HISTORY_DEPTH)
-  );
+  const [history, setHistory] = useState<HistoryState>(createHistoryState(MAX_UNDO_HISTORY_DEPTH));
   const strokeStartMapRef = useRef<MapAsset | null>(null);
   const mapRef = useRef<MapAsset | null>(null);
   const historyRef = useRef<HistoryState>(history);
@@ -312,14 +404,12 @@ export function MapEditorShell() {
       const changes = diffMapSurface(before, current);
       if (changes.length > 0) {
         const totalCells = changes.reduce((acc, c) => acc + c.cells.length, 0);
-        const materialName =
-          SURFACE_MATERIALS.find((m) => m.id === (shiftPressed ? 0 : surfaceMaterial))?.name ??
-          "Surface";
+        const targetMaterial = shiftPressed ? SURFACE_MATERIAL_GRASS : surfaceMaterial;
         setHistory((prev) =>
           pushTransaction(prev, {
             type: "paint_surface",
             changes,
-            description: `Paint ${materialName} (${totalCells} cells)`,
+            description: `Paint ${getSurfaceMaterialName(targetMaterial)} (${totalCells} cells)`,
           })
         );
       }
@@ -361,7 +451,7 @@ export function MapEditorShell() {
     }
 
     if (mode === "surface") {
-      const targetMaterial = shiftPressed ? 0 : surfaceMaterial;
+      const targetMaterial = shiftPressed ? SURFACE_MATERIAL_GRASS : surfaceMaterial;
       applyMapUpdate(
         paintSurface(map, {
           worldX: pick.worldX,
@@ -371,7 +461,7 @@ export function MapEditorShell() {
           opacity: surfaceOpacity,
           hardness: surfaceHardness,
         }),
-        `Painted ${SURFACE_MATERIALS.find((m) => m.id === targetMaterial)?.name} at ${pick.chunkId}:${pick.column},${pick.row}.`
+        `Painted ${getSurfaceMaterialName(targetMaterial)} at ${pick.chunkId}:${pick.column},${pick.row}.`
       );
       return;
     }
@@ -633,68 +723,17 @@ export function MapEditorShell() {
               </div>
 
               {mode === "surface" ? (
-                <div className="compact-panel" data-testid="surface-panel">
-                  <div className="panel-row">
-                    <strong>Surface Materials</strong>
-                    <span className="meta">
-                      {shiftPressed
-                        ? "Meadow (Shift)"
-                        : (SURFACE_MATERIALS.find((m) => m.id === surfaceMaterial)?.name ??
-                          "Surface")}
-                    </span>
-                  </div>
-                  <div className="surface-palette-grid">
-                    {SURFACE_MATERIALS.map((mat) => (
-                      <button
-                        key={mat.id}
-                        className="palette-button"
-                        data-active={!shiftPressed && surfaceMaterial === mat.id}
-                        data-testid={`surface-material-${mat.name.toLowerCase()}`}
-                        onClick={() => setSurfaceMaterial(mat.id)}
-                      >
-                        <span className="material-swatch" style={{ backgroundColor: mat.color }} />
-                        <span>{mat.name}</span>
-                      </button>
-                    ))}
-                  </div>
-                  <label>
-                    Brush Radius ({brushRadius})
-                    <input
-                      type="range"
-                      min="0"
-                      max="6"
-                      value={brushRadius}
-                      onChange={(event) => setBrushRadius(Number(event.target.value))}
-                    />
-                  </label>
-                  <label>
-                    Opacity ({Math.round(surfaceOpacity * 100)}%)
-                    <input
-                      type="range"
-                      min="0.1"
-                      max="1.0"
-                      step="0.05"
-                      value={surfaceOpacity}
-                      onChange={(event) => setSurfaceOpacity(Number(event.target.value))}
-                    />
-                  </label>
-                  <label>
-                    Hardness ({Math.round(surfaceHardness * 100)}%)
-                    <input
-                      type="range"
-                      min="0.1"
-                      max="1.0"
-                      step="0.05"
-                      value={surfaceHardness}
-                      onChange={(event) => setSurfaceHardness(Number(event.target.value))}
-                    />
-                  </label>
-                  <p className="meta">
-                    {shiftPressed
-                      ? "Shift held: Erasing to meadow."
-                      : "Hold `Shift` or select Grass to erase to meadow."}
-                  </p>
-                </div>
+                <SurfaceMaterialPanel
+                  surfaceMaterial={surfaceMaterial}
+                  shiftPressed={shiftPressed}
+                  brushRadius={brushRadius}
+                  surfaceOpacity={surfaceOpacity}
+                  surfaceHardness={surfaceHardness}
+                  onSelectMaterial={setSurfaceMaterial}
+                  onBrushRadiusChange={setBrushRadius}
+                  onOpacityChange={setSurfaceOpacity}
+                  onHardnessChange={setSurfaceHardness}
+                />
               ) : null}
 
               <div className="compact-panel">
@@ -942,7 +981,7 @@ export function MapEditorShell() {
           map={map}
           mode={mode}
           brushRadius={brushRadius}
-          surfaceMaterial={shiftPressed ? 0 : surfaceMaterial}
+          surfaceMaterial={shiftPressed ? SURFACE_MATERIAL_GRASS : surfaceMaterial}
           selectedChunkId={selectedChunkId}
           selectedNpcId={selectedNpcId}
           spacePressed={spacePressed}

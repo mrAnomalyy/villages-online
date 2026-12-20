@@ -2,6 +2,7 @@
 
 import { useEffect, useRef } from "react";
 import type { MapAsset } from "@villages/shared";
+import { SURFACE_MATERIAL_COBBLESTONE, SURFACE_MATERIAL_GRASS } from "@villages/shared";
 import type * as BabylonCore from "@babylonjs/core";
 import type { Engine, Mesh, Scene, StandardMaterial } from "@babylonjs/core";
 import {
@@ -62,7 +63,7 @@ export function EditorCanvas({
   map,
   mode,
   brushRadius,
-  surfaceMaterial = 2,
+  surfaceMaterial = SURFACE_MATERIAL_COBBLESTONE,
   selectedChunkId,
   selectedNpcId,
   spacePressed,
@@ -779,7 +780,8 @@ export function EditorCanvas({
       handles.brushPreviewMaterial.emissiveColor = new Color3(0.08, 0.16, 0.34);
     } else if (currentMode === "surface") {
       const activeMat = surfaceMaterialRef.current;
-      const rgb = SURFACE_MATERIAL_COLORS[activeMat] ?? SURFACE_MATERIAL_COLORS[0];
+      const rgb =
+        SURFACE_MATERIAL_COLORS[activeMat] ?? SURFACE_MATERIAL_COLORS[SURFACE_MATERIAL_GRASS];
       handles.brushPreviewMaterial.diffuseColor = new Color3(rgb[0], rgb[1], rgb[2]);
       handles.brushPreviewMaterial.emissiveColor = new Color3(
         rgb[0] * 0.3,

@@ -110,14 +110,18 @@ function applyChunkSurfaceColors(
 ): void {
   const resolution = getChunkResolution(chunk);
   const totalVertices = resolution * resolution;
+  // Babylon.js ColorKind expects an interleaved RGBA float buffer (4 floats per vertex).
   const colors = new Float32Array(totalVertices * 4);
 
   for (let row = 0; row < resolution; row += 1) {
+    // MeshBuilder.CreateGround lays out vertex rows from max Z to min Z,
+    // which is the reverse of chunk.surface[row] (min Z to max Z; see AGENTS.md §4.1).
     const meshRow = resolution - 1 - row;
     for (let column = 0; column < resolution; column += 1) {
       const vertex = meshRow * resolution + column;
       const materialId = chunk.surface?.[row]?.[column] ?? 0;
       const color = SURFACE_MATERIAL_COLORS[materialId] ?? SURFACE_MATERIAL_COLORS[0];
+      // Each vertex occupies 4 consecutive RGBA slots starting at `vertex * 4`.
       const offset = vertex * 4;
       colors[offset] = color[0];
       colors[offset + 1] = color[1];
@@ -255,6 +259,7 @@ export function buildTerrainScene(
     flatShaded: options.flatShaded ?? true,
   };
   const terrainMaterial = new StandardMaterial("terrain", scene);
+  // White diffuse acts as a neutral (1, 1, 1) multiplier so per-vertex surface colors render accurately.
   terrainMaterial.diffuseColor = new Color3(1, 1, 1);
   terrainMaterial.specularColor = new Color3(0.04, 0.04, 0.04);
 

@@ -1,10 +1,29 @@
-import type { MapAsset, MapNpcDefinition, NpcBehavior, Vector3Like } from "@villages/shared";
+import type {
+  MapAsset,
+  MapNpcDefinition,
+  NpcBehavior,
+  TerrainChunkDTO,
+  Vector3Like,
+} from "@villages/shared";
 import { SURFACE_MATERIAL_GRASS } from "@villages/shared";
+import {
+  BIOME_PRESETS,
+  DEFAULT_PROCEDURAL_OPTIONS,
+  ProceduralWorldGenerator,
+  classifySurfaceMaterial,
+  computeCellSlope,
+  generateChunkSurface,
+  generateProceduralChunk,
+  smoothstep,
+  type BiomeType,
+  type ProceduralGenOptions,
+} from "./generator";
 import {
   cloneMapAsset,
   computeMapBounds,
   createEmptyChunk,
   getChunkCellSize,
+  getChunkId,
   getChunkResolution,
   getChunkSampleStep,
 } from "./map";
@@ -13,6 +32,22 @@ export type WorldBrushTarget = {
   worldX: number;
   worldZ: number;
   radius: number;
+};
+
+export type ProceduralChunkEditOptions = ProceduralGenOptions & {
+  edgeBlendCells?: number;
+};
+
+export type ProceduralBrushBlendMode = "add" | "carve" | "blend" | "max";
+
+export type ProceduralBrushTarget = WorldBrushTarget & {
+  biome: BiomeType;
+  seed: number | string;
+  blendMode: ProceduralBrushBlendMode;
+  strength: number;
+  worldSpace?: boolean;
+  updateWater?: boolean;
+  paintSurface?: boolean;
 };
 
 function clampIndex(value: number, max: number): number {
@@ -166,6 +201,398 @@ export function addChunk(map: MapAsset, x: number, z: number): MapAsset {
   const next = cloneMapAsset(map);
   next.chunks.push(createEmptyChunk(x, z, map.chunkSize, map.chunkResolution));
   next.chunks.sort((left, right) => left.z - right.z || left.x - right.x);
+  next.bounds = computeMapBounds(next.chunks);
+  return next;
+}
+
+function sampleNeighborEdgeHeight(
+  neighbor: TerrainChunkDTO,
+  edge: "west" | "east" | "south" | "north",
+  index: number,
+  targetResolution: number
+): number {
+  const neighborRes = getChunkResolution(neighbor);
+  const t = targetResolution > 1 ? index / (targetResolution - 1) : 0;
+  const samplePos = t * (neighborRes - 1);
+  const lo = Math.floor(samplePos);
+  const hi = Math.min(neighborRes - 1, lo + 1);
+  const frac = samplePos - lo;
+
+  const readAt = (pos: number): number => {
+    switch (edge) {
+      case "west":
+        return neighbor.heights[pos][neighborRes - 1];
+      case "east":
+        return neighbor.heights[pos][0];
+      case "south":
+        return neighbor.heights[neighborRes - 1][pos];
+      case "north":
+        return neighbor.heights[0][pos];
+    }
+  };
+
+  const vLo = readAt(lo);
+  if (lo === hi || frac === 0) {
+    return vLo;
+  }
+  return vLo + (readAt(hi) - vLo) * frac;
+}
+
+function blendChunkWithNeighbors(
+  chunk: TerrainChunkDTO,
+  neighbors: TerrainChunkDTO[],
+  edgeBlendCells: number,
+  waterLevel: number,
+  paintSurfaceMaterials: boolean
+): TerrainChunkDTO {
+  if (edgeBlendCells <= 0) {
+    return chunk;
+  }
+
+  const west = neighbors.find((c) => c.x === chunk.x - 1 && c.z === chunk.z);
+  const east = neighbors.find((c) => c.x === chunk.x + 1 && c.z === chunk.z);
+  const south = neighbors.find((c) => c.x === chunk.x && c.z === chunk.z - 1);
+  const north = neighbors.find((c) => c.x === chunk.x && c.z === chunk.z + 1);
+
+  if (!west && !east && !south && !north) {
+    return chunk;
+  }
+
+  const resolution = getChunkResolution(chunk);
+  const blendedHeights = chunk.heights.map((row) => [...row]);
+
+  for (let row = 0; row < resolution; row += 1) {
+    for (let col = 0; col < resolution; col += 1) {
+      const influences: Array<{ dist: number; alpha: number; targetHeight: number }> = [];
+
+      if (west && col < edgeBlendCells) {
+        influences.push({
+          dist: col,
+          alpha: 1 - smoothstep(0, 1, col / edgeBlendCells),
+          targetHeight: sampleNeighborEdgeHeight(west, "west", row, resolution),
+        });
+      }
+      if (east && resolution - 1 - col < edgeBlendCells) {
+        const dist = resolution - 1 - col;
+        influences.push({
+          dist,
+          alpha: 1 - smoothstep(0, 1, dist / edgeBlendCells),
+          targetHeight: sampleNeighborEdgeHeight(east, "east", row, resolution),
+        });
+      }
+      if (south && row < edgeBlendCells) {
+        influences.push({
+          dist: row,
+          alpha: 1 - smoothstep(0, 1, row / edgeBlendCells),
+          targetHeight: sampleNeighborEdgeHeight(south, "south", col, resolution),
+        });
+      }
+      if (north && resolution - 1 - row < edgeBlendCells) {
+        const dist = resolution - 1 - row;
+        influences.push({
+          dist,
+          alpha: 1 - smoothstep(0, 1, dist / edgeBlendCells),
+          targetHeight: sampleNeighborEdgeHeight(north, "north", col, resolution),
+        });
+      }
+
+      if (influences.length === 0) {
+        continue;
+      }
+
+      // Exact border cells (dist === 0) lock directly to adjacent neighbor edges so shared
+      // seams match within floating-point precision; interior cells weight by alpha / dist.
+      const borderInfluences = influences.filter((inf) => inf.dist === 0);
+      if (borderInfluences.length > 0) {
+        const avg =
+          borderInfluences.reduce((sum, inf) => sum + inf.targetHeight, 0) /
+          borderInfluences.length;
+        blendedHeights[row][col] = avg;
+        continue;
+      }
+
+      let maxAlpha = 0;
+      let weightedSum = 0;
+      let weightTotal = 0;
+      for (const inf of influences) {
+        if (inf.alpha > maxAlpha) {
+          maxAlpha = inf.alpha;
+        }
+        const weight = inf.alpha / inf.dist;
+        weightedSum += weight * inf.targetHeight;
+        weightTotal += weight;
+      }
+
+      if (weightTotal > 0 && maxAlpha > 0) {
+        const neighborTarget = weightedSum / weightTotal;
+        const baseHeight = chunk.heights[row][col];
+        blendedHeights[row][col] = baseHeight + (neighborTarget - baseHeight) * maxAlpha;
+      }
+    }
+  }
+
+  const water = chunk.water.map((row, rowIndex) =>
+    row.map((_, colIndex) => blendedHeights[rowIndex][colIndex] <= waterLevel)
+  );
+
+  const result: TerrainChunkDTO = {
+    ...chunk,
+    heights: blendedHeights,
+    water,
+  };
+
+  if (paintSurfaceMaterials) {
+    result.surface = generateChunkSurface(blendedHeights, chunk.size, waterLevel);
+  }
+
+  return result;
+}
+
+function buildAndBlendProceduralChunk(
+  map: MapAsset,
+  x: number,
+  z: number,
+  options: ProceduralChunkEditOptions,
+  excludedChunkId?: string
+): TerrainChunkDTO {
+  const size = options.size ?? map.chunkSize;
+  const resolution = options.resolution ?? map.chunkResolution;
+  const waterLevel = options.waterLevel ?? map.waterLevel;
+  const paintSurfaceMaterials =
+    options.paintSurfaceMaterials ?? DEFAULT_PROCEDURAL_OPTIONS.paintSurfaceMaterials;
+  const edgeBlendCells = options.edgeBlendCells ?? 8;
+
+  const generated = generateProceduralChunk(x, z, {
+    ...options,
+    size,
+    resolution,
+    waterLevel,
+    paintSurfaceMaterials,
+  });
+
+  const neighbors = excludedChunkId
+    ? map.chunks.filter((c) => c.id !== excludedChunkId)
+    : map.chunks;
+
+  return blendChunkWithNeighbors(
+    generated,
+    neighbors,
+    edgeBlendCells,
+    waterLevel,
+    paintSurfaceMaterials
+  );
+}
+
+/**
+ * Generates and adds a new procedural chunk at `(x, z)`, smoothly blending its borders
+ * into any existing direct neighbors in `map.chunks`. Throws if `${x}:${z}` already exists.
+ */
+export function addProceduralChunk(
+  map: MapAsset,
+  x: number,
+  z: number,
+  options: ProceduralChunkEditOptions = {}
+): MapAsset {
+  const chunkId = getChunkId(x, z);
+  if (map.chunks.some((chunk) => chunk.id === chunkId || (chunk.x === x && chunk.z === z))) {
+    throw new Error(`Chunk ${chunkId} already exists in map.`);
+  }
+
+  const next = cloneMapAsset(map);
+  const newChunk = buildAndBlendProceduralChunk(next, x, z, options);
+  next.chunks.push(newChunk);
+  next.chunks.sort((left, right) => left.z - right.z || left.x - right.x);
+  next.bounds = computeMapBounds(next.chunks);
+  return next;
+}
+
+/**
+ * Regenerates an existing chunk identified by `chunkId` with procedural terrain, smoothly
+ * blending its borders into surrounding neighbor chunks (excluding itself).
+ */
+export function regenerateProceduralChunk(
+  map: MapAsset,
+  chunkId: string,
+  options: ProceduralChunkEditOptions = {}
+): MapAsset {
+  const targetIndex = map.chunks.findIndex((chunk) => chunk.id === chunkId);
+  if (targetIndex < 0) {
+    throw new Error(`Chunk ${chunkId} not found in map.`);
+  }
+
+  const next = cloneMapAsset(map);
+  const existing = next.chunks[targetIndex];
+  const regenerated = buildAndBlendProceduralChunk(
+    next,
+    existing.x,
+    existing.z,
+    {
+      ...options,
+      size: options.size ?? existing.size,
+      resolution: options.resolution ?? existing.resolution,
+    },
+    chunkId
+  );
+
+  next.chunks[targetIndex] = regenerated;
+  next.bounds = computeMapBounds(next.chunks);
+  return next;
+}
+
+function computeBrushFalloff(distance: number, radius: number): number {
+  if (radius <= 0) {
+    return distance === 0 ? 1 : 0;
+  }
+  if (distance >= radius) {
+    return 0;
+  }
+  return 1 - smoothstep(0, 1, distance / radius);
+}
+
+function computeProceduralBrushHeight(
+  currentHeight: number,
+  generatedHeight: number,
+  biomeBase: number,
+  blendMode: ProceduralBrushBlendMode,
+  influence: number
+): number {
+  const clampedMix = Math.max(0, Math.min(1, influence));
+  switch (blendMode) {
+    case "add":
+      return currentHeight + Math.max(0, generatedHeight - biomeBase) * influence;
+    case "carve":
+      return currentHeight - Math.max(0, generatedHeight - biomeBase) * influence;
+    case "blend":
+      return currentHeight + (generatedHeight - currentHeight) * clampedMix;
+    case "max":
+      return Math.max(
+        currentHeight,
+        currentHeight + (generatedHeight - currentHeight) * clampedMix
+      );
+  }
+}
+
+/**
+ * Stamps or sculpts procedural biome elevation across chunk boundaries within `target.radius`,
+ * optionally updating submerged water cells and auto-classified surface materials.
+ */
+export function applyProceduralBrush(map: MapAsset, target: ProceduralBrushTarget): MapAsset {
+  const next = cloneMapAsset(map);
+  const strength = Math.max(0, target.strength);
+  if (strength === 0) {
+    return next;
+  }
+
+  const generator = new ProceduralWorldGenerator({
+    biome: target.biome,
+    seed: target.seed,
+    waterLevel: next.waterLevel,
+  });
+  const biomeBase =
+    BIOME_PRESETS[target.biome]?.baseHeight ?? DEFAULT_PROCEDURAL_OPTIONS.baseHeight;
+
+  for (const chunk of next.chunks) {
+    if (!brushIntersectsChunk(target.worldX, target.worldZ, target.radius, next, chunk)) {
+      continue;
+    }
+
+    const resolution = getChunkResolution(chunk);
+    const sampleStep = getChunkSampleStep(chunk);
+    const chunkOriginX = chunk.x * next.chunkSize;
+    const chunkOriginZ = chunk.z * next.chunkSize;
+
+    const minColumn =
+      sampleStep > 0
+        ? clampIndex(
+            Math.floor((target.worldX - target.radius - chunkOriginX) / sampleStep),
+            resolution - 1
+          )
+        : 0;
+    const maxColumn =
+      sampleStep > 0
+        ? clampIndex(
+            Math.ceil((target.worldX + target.radius - chunkOriginX) / sampleStep),
+            resolution - 1
+          )
+        : 0;
+    const minRow =
+      sampleStep > 0
+        ? clampIndex(
+            Math.floor((target.worldZ - target.radius - chunkOriginZ) / sampleStep),
+            resolution - 1
+          )
+        : 0;
+    const maxRow =
+      sampleStep > 0
+        ? clampIndex(
+            Math.ceil((target.worldZ + target.radius - chunkOriginZ) / sampleStep),
+            resolution - 1
+          )
+        : 0;
+
+    const modifiedCells: Array<{ row: number; column: number }> = [];
+
+    for (let row = minRow; row <= maxRow; row += 1) {
+      const localZ = row === resolution - 1 ? chunk.size : row === 0 ? 0 : row * sampleStep;
+      const worldZ = chunkOriginZ + localZ;
+
+      for (let column = minColumn; column <= maxColumn; column += 1) {
+        const localX =
+          column === resolution - 1 ? chunk.size : column === 0 ? 0 : column * sampleStep;
+        const worldX = chunkOriginX + localX;
+
+        const distance = Math.hypot(worldX - target.worldX, worldZ - target.worldZ);
+        if (distance > target.radius) {
+          continue;
+        }
+
+        const falloff = computeBrushFalloff(distance, target.radius);
+        if (falloff <= 0) {
+          continue;
+        }
+
+        const sampleX = target.worldSpace ? worldX : worldX - target.worldX;
+        const sampleZ = target.worldSpace ? worldZ : worldZ - target.worldZ;
+        const generatedHeight = generator.computeHeight(sampleX, sampleZ, chunk.x, chunk.z).height;
+
+        chunk.heights[row][column] = computeProceduralBrushHeight(
+          chunk.heights[row][column],
+          generatedHeight,
+          biomeBase,
+          target.blendMode,
+          falloff * strength
+        );
+        modifiedCells.push({ row, column });
+      }
+    }
+
+    if (modifiedCells.length === 0) {
+      continue;
+    }
+
+    if (target.updateWater) {
+      for (const { row, column } of modifiedCells) {
+        chunk.water[row][column] = chunk.heights[row][column] <= next.waterLevel;
+      }
+    }
+
+    if (target.paintSurface) {
+      if (!chunk.surface) {
+        chunk.surface = Array.from({ length: resolution }, () =>
+          Array.from({ length: resolution }, () => SURFACE_MATERIAL_GRASS)
+        );
+      }
+      for (const { row, column } of modifiedCells) {
+        const slope = computeCellSlope(chunk.heights, row, column, sampleStep);
+        chunk.surface[row][column] = classifySurfaceMaterial(
+          chunk.heights[row][column],
+          slope,
+          next.waterLevel
+        );
+      }
+    }
+  }
+
   next.bounds = computeMapBounds(next.chunks);
   return next;
 }

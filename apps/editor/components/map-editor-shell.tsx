@@ -9,7 +9,10 @@ import {
 } from "@villages/shared";
 import {
   addChunk,
+  addProceduralChunk,
   appendPatrolPoint,
+  applyProceduralBrush,
+  BIOME_PRESETS,
   canRedo,
   canUndo,
   createHistoryState,
@@ -24,16 +27,32 @@ import {
   paintWater,
   pushTransaction,
   redo,
+  regenerateProceduralChunk,
   removeChunk,
   removePatrolPoint,
   sculptTerrain,
   undo,
   updateNpcDefinition,
+  type BiomeType,
   type HistoryState,
+  type ProceduralBrushBlendMode,
 } from "@villages/world";
 import { EditorCanvas } from "./editor-canvas";
+import { ProceduralBrushPanel } from "./procedural-brush-panel";
+import { createRandomSeed, parseProceduralSeed, ProceduralMapModal } from "./procedural-map-modal";
 
-type Mode = "chunk" | "terrain" | "water" | "surface" | "npc";
+type Mode = "chunk" | "terrain" | "water" | "surface" | "proc_brush" | "npc";
+
+const MODE_ITEMS: ReadonlyArray<{ mode: Mode; label: string; hotkey: string }> = [
+  { mode: "chunk", label: "chunk", hotkey: "C" },
+  { mode: "terrain", label: "terrain", hotkey: "Q" },
+  { mode: "water", label: "water", hotkey: "E" },
+  { mode: "surface", label: "surface", hotkey: "R" },
+  { mode: "proc_brush", label: "proc brush", hotkey: "B" },
+  { mode: "npc", label: "npc", hotkey: "N" },
+];
+
+const BIOME_OPTIONS = Object.keys(BIOME_PRESETS) as BiomeType[];
 
 type CloudMapItem = {
   id: string;
@@ -217,6 +236,19 @@ export function MapEditorShell() {
   const [spacePressed, setSpacePressed] = useState(false);
   const [altPressed, setAltPressed] = useState(false);
   const [mapsModalOpen, setMapsModalOpen] = useState(false);
+  const [generateModalOpen, setGenerateModalOpen] = useState(false);
+  const [chunkSource, setChunkSource] = useState<"flat" | "procedural">("flat");
+  const [chunkBiome, setChunkBiome] = useState<BiomeType>("mixed");
+  const [chunkSeed, setChunkSeed] = useState("1337");
+  const [edgeBlendCells, setEdgeBlendCells] = useState(8);
+  const [procBrushBiome, setProcBrushBiome] = useState<BiomeType>("hills");
+  const [procBrushBlendMode, setProcBrushBlendMode] = useState<ProceduralBrushBlendMode>("add");
+  const [procBrushRadius, setProcBrushRadius] = useState(16);
+  const [procBrushStrength, setProcBrushStrength] = useState(0.45);
+  const [procBrushSeed, setProcBrushSeed] = useState("1337");
+  const [procBrushWorldSpace, setProcBrushWorldSpace] = useState(true);
+  const [procBrushUpdateWater, setProcBrushUpdateWater] = useState(true);
+  const [procBrushPaintSurface, setProcBrushPaintSurface] = useState(true);
   const [cloudMaps, setCloudMaps] = useState<CloudMapItem[]>([]);
   const [loadingMaps, setLoadingMaps] = useState(false);
   const [mapsError, setMapsError] = useState<string | null>(null);
@@ -321,6 +353,9 @@ export function MapEditorShell() {
       } else if (key === "r") {
         event.preventDefault();
         setMode("surface");
+      } else if (key === "b") {
+        event.preventDefault();
+        setMode("proc_brush");
       } else if (key === "n") {
         event.preventDefault();
         setMode("npc");
@@ -371,6 +406,12 @@ export function MapEditorShell() {
     return CARDINAL_DIRECTIONS[segment];
   }, [cameraHeading]);
   const effectiveTerrainDelta = altPressed ? (terrainDelta === 1 ? -1 : 1) : terrainDelta;
+  const effectiveProcBlendMode: ProceduralBrushBlendMode =
+    altPressed && procBrushBlendMode === "add"
+      ? "carve"
+      : altPressed && procBrushBlendMode === "carve"
+        ? "add"
+        : procBrushBlendMode;
 
   const applyMapUpdate = (nextMap: MapAsset, nextStatus: string) => {
     setMap(nextMap);
@@ -427,6 +468,21 @@ export function MapEditorShell() {
           })
         );
       }
+    } else if (mode === "proc_brush") {
+      const heightChanges = diffMapHeights(before, current);
+      const waterChanges = diffMapWater(before, current);
+      const surfaceChanges = diffMapSurface(before, current);
+      if (heightChanges.length > 0 || waterChanges.length > 0 || surfaceChanges.length > 0) {
+        setHistory((prev) =>
+          pushTransaction(prev, {
+            type: "procedural_brush",
+            heightChanges,
+            waterChanges,
+            surfaceChanges,
+            description: `Procedural brush (${procBrushBiome}, ${effectiveProcBlendMode})`,
+          })
+        );
+      }
     }
   };
 
@@ -476,6 +532,25 @@ export function MapEditorShell() {
           hardness: surfaceHardness,
         }),
         `Painted ${getSurfaceMaterialName(targetMaterial)} at ${pick.chunkId}:${pick.column},${pick.row}.`
+      );
+      return;
+    }
+
+    if (mode === "proc_brush") {
+      applyMapUpdate(
+        applyProceduralBrush(map, {
+          worldX: pick.worldX,
+          worldZ: pick.worldZ,
+          radius: procBrushRadius,
+          biome: procBrushBiome,
+          seed: parseProceduralSeed(procBrushSeed),
+          blendMode: effectiveProcBlendMode,
+          strength: procBrushStrength,
+          worldSpace: procBrushWorldSpace,
+          updateWater: procBrushUpdateWater,
+          paintSurface: procBrushPaintSurface,
+        }),
+        `Applied ${procBrushBiome} brush (${effectiveProcBlendMode}) at ${pick.worldX.toFixed(1)}, ${pick.worldZ.toFixed(1)}.`
       );
       return;
     }
@@ -546,11 +621,31 @@ export function MapEditorShell() {
     if (!map || !selectedChunk) {
       return;
     }
+    const targetX = selectedChunk.x + dx;
+    const targetZ = selectedChunk.z + dz;
+    const targetId = `${targetX}:${targetZ}`;
+    if (
+      map.chunks.some(
+        (chunk) => chunk.id === targetId || (chunk.x === targetX && chunk.z === targetZ)
+      )
+    ) {
+      setSelectedChunkId(targetId);
+      setStatus(`Selected existing chunk ${targetId}.`);
+      return;
+    }
+
     const before = map;
-    const next = addChunk(map, selectedChunk.x + dx, selectedChunk.z + dz);
-    const added = next.chunks.find(
-      (chunk) => chunk.x === selectedChunk.x + dx && chunk.z === selectedChunk.z + dz
-    );
+    const next =
+      chunkSource === "procedural"
+        ? addProceduralChunk(map, targetX, targetZ, {
+            biome: chunkBiome,
+            seed: parseProceduralSeed(chunkSeed),
+            waterLevel: map.waterLevel,
+            edgeBlendCells,
+            paintSurfaceMaterials: true,
+          })
+        : addChunk(map, targetX, targetZ);
+    const added = next.chunks.find((chunk) => chunk.x === targetX && chunk.z === targetZ);
     if (added) {
       setHistory((prev) =>
         pushTransaction(prev, {
@@ -558,12 +653,59 @@ export function MapEditorShell() {
           chunk: added,
           previousBounds: before.bounds,
           newBounds: next.bounds,
-          description: `Add chunk ${added.id}`,
+          description:
+            chunkSource === "procedural"
+              ? `Add procedural chunk ${added.id} (${chunkBiome})`
+              : `Add chunk ${added.id}`,
         })
       );
     }
-    setSelectedChunkId(`${selectedChunk.x + dx}:${selectedChunk.z + dz}`);
-    applyMapUpdate(next, "Added adjacent chunk.");
+    setSelectedChunkId(targetId);
+    applyMapUpdate(
+      next,
+      chunkSource === "procedural"
+        ? `Added procedural chunk ${targetId} (${chunkBiome}).`
+        : `Added flat chunk ${targetId}.`
+    );
+  };
+
+  const handleRegenerateChunk = () => {
+    if (!map || !selectedChunk) {
+      return;
+    }
+    const oldChunk = selectedChunk;
+    const next = regenerateProceduralChunk(map, selectedChunk.id, {
+      biome: chunkBiome,
+      seed: parseProceduralSeed(chunkSeed),
+      waterLevel: map.waterLevel,
+      edgeBlendCells,
+      paintSurfaceMaterials: true,
+    });
+    const newChunk = getChunkById(next, selectedChunk.id);
+    if (newChunk) {
+      setHistory((prev) =>
+        pushTransaction(prev, {
+          type: "replace_chunk",
+          oldChunk,
+          newChunk,
+          description: `Regenerate chunk ${selectedChunk.id} (${chunkBiome})`,
+        })
+      );
+    }
+    applyMapUpdate(next, `Regenerated chunk ${selectedChunk.id} (${chunkBiome}).`);
+  };
+
+  const handleGenerateMap = (nextMap: MapAsset, meta: { seed: string; biome: BiomeType }) => {
+    setMap(nextMap);
+    setHistory(createHistoryState(MAX_UNDO_HISTORY_DEPTH));
+    strokeStartMapRef.current = null;
+    setSelectedChunkId(nextMap.chunks[0]?.id ?? null);
+    setSelectedNpcId(null);
+    setChunkSeed(meta.seed);
+    setChunkBiome(meta.biome);
+    setDirty(true);
+    setGenerateModalOpen(false);
+    setStatus(`Generated ${nextMap.name} (${nextMap.chunks.length} chunks).`);
   };
 
   const handleChunkRemoval = () => {
@@ -730,6 +872,14 @@ export function MapEditorShell() {
               <button
                 type="button"
                 className="secondary-button"
+                data-testid="open-generate-map"
+                onClick={() => setGenerateModalOpen(true)}
+              >
+                Generate Map
+              </button>
+              <button
+                type="button"
+                className="secondary-button"
                 data-testid="cloud-maps-button"
                 onClick={() => void handleOpenMapsModal()}
               >
@@ -788,24 +938,17 @@ export function MapEditorShell() {
                   <span className="meta">{dirty ? "Unsaved" : "Saved"}</span>
                 </div>
                 <div className="mode-grid">
-                  {(
-                    [
-                      ["chunk", "C"],
-                      ["terrain", "Q"],
-                      ["water", "E"],
-                      ["surface", "R"],
-                      ["npc", "N"],
-                    ] as const
-                  ).map(([nextMode, key]) => (
+                  {MODE_ITEMS.map(({ mode: nextMode, label, hotkey }) => (
                     <button
                       key={nextMode}
+                      type="button"
                       className="mode-button"
                       data-active={mode === nextMode}
                       data-testid={`mode-${nextMode}`}
                       onClick={() => setMode(nextMode)}
                     >
-                      <span>{nextMode}</span>
-                      <small>{key}</small>
+                      <span>{label}</span>
+                      <small>{hotkey}</small>
                     </button>
                   ))}
                 </div>
@@ -825,18 +968,145 @@ export function MapEditorShell() {
                 />
               ) : null}
 
+              {mode === "proc_brush" ? (
+                <ProceduralBrushPanel
+                  biome={procBrushBiome}
+                  blendMode={procBrushBlendMode}
+                  effectiveBlendMode={effectiveProcBlendMode}
+                  altPressed={altPressed}
+                  radius={procBrushRadius}
+                  strength={procBrushStrength}
+                  seed={procBrushSeed}
+                  worldSpace={procBrushWorldSpace}
+                  updateWater={procBrushUpdateWater}
+                  paintSurface={procBrushPaintSurface}
+                  onBiomeChange={setProcBrushBiome}
+                  onBlendModeChange={setProcBrushBlendMode}
+                  onRadiusChange={setProcBrushRadius}
+                  onStrengthChange={setProcBrushStrength}
+                  onSeedChange={setProcBrushSeed}
+                  onWorldSpaceChange={setProcBrushWorldSpace}
+                  onUpdateWaterChange={setProcBrushUpdateWater}
+                  onPaintSurfaceChange={setProcBrushPaintSurface}
+                />
+              ) : null}
+
               <div className="compact-panel">
                 <div className="panel-row">
                   <strong>Chunk</strong>
                   <span className="meta">{selectedChunkId ?? "none"}</span>
                 </div>
-                <div className="chunk-grid">
-                  <button onClick={() => handleChunkExpansion(0, -1)}>North</button>
-                  <button onClick={() => handleChunkExpansion(-1, 0)}>West</button>
-                  <button onClick={() => handleChunkExpansion(1, 0)}>East</button>
-                  <button onClick={() => handleChunkExpansion(0, 1)}>South</button>
+                <div className="segmented">
+                  <button
+                    type="button"
+                    data-active={chunkSource === "flat"}
+                    data-testid="chunk-source-flat"
+                    onClick={() => setChunkSource("flat")}
+                  >
+                    Flat
+                  </button>
+                  <button
+                    type="button"
+                    data-active={chunkSource === "procedural"}
+                    data-testid="chunk-source-procedural"
+                    onClick={() => setChunkSource("procedural")}
+                  >
+                    Procedural
+                  </button>
                 </div>
-                <button className="danger-button" onClick={handleChunkRemoval}>
+                {chunkSource === "procedural" ? (
+                  <div className="proc-chunk-controls">
+                    <label>
+                      Biome
+                      <select
+                        value={chunkBiome}
+                        data-testid="chunk-proc-biome"
+                        onChange={(event) => setChunkBiome(event.target.value as BiomeType)}
+                      >
+                        {BIOME_OPTIONS.map((option) => (
+                          <option key={option} value={option}>
+                            {option}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label>
+                      Seed
+                      <div className="proc-seed-row">
+                        <input
+                          type="text"
+                          value={chunkSeed}
+                          data-testid="chunk-proc-seed"
+                          onChange={(event) => setChunkSeed(event.target.value)}
+                        />
+                        <button
+                          type="button"
+                          className="secondary-button"
+                          onClick={() => setChunkSeed(createRandomSeed())}
+                        >
+                          Randomize
+                        </button>
+                      </div>
+                    </label>
+                    <label>
+                      Edge Blend ({edgeBlendCells} cells)
+                      <input
+                        type="range"
+                        min={0}
+                        max={16}
+                        step={1}
+                        value={edgeBlendCells}
+                        data-testid="chunk-edge-blend"
+                        onChange={(event) => setEdgeBlendCells(Number(event.target.value))}
+                      />
+                    </label>
+                  </div>
+                ) : null}
+                <div className="chunk-grid">
+                  <button
+                    type="button"
+                    disabled={!selectedChunk}
+                    onClick={() => handleChunkExpansion(0, -1)}
+                  >
+                    North
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!selectedChunk}
+                    onClick={() => handleChunkExpansion(-1, 0)}
+                  >
+                    West
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!selectedChunk}
+                    onClick={() => handleChunkExpansion(1, 0)}
+                  >
+                    East
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!selectedChunk}
+                    onClick={() => handleChunkExpansion(0, 1)}
+                  >
+                    South
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  className="secondary-button"
+                  data-testid="regenerate-chunk"
+                  disabled={!selectedChunk}
+                  onClick={handleRegenerateChunk}
+                >
+                  Regenerate Chunk
+                </button>
+                <button
+                  type="button"
+                  className="danger-button"
+                  disabled={!selectedChunk || map.chunks.length <= 1}
+                  onClick={handleChunkRemoval}
+                >
                   Remove
                 </button>
               </div>
@@ -1035,6 +1305,7 @@ export function MapEditorShell() {
                   <span>`Q` terrain</span>
                   <span>`E` water</span>
                   <span>`R` surface</span>
+                  <span>`B` proc brush</span>
                   <span>`C` chunks</span>
                   <span>`N` NPC</span>
                   <span>`WASD` pan</span>
@@ -1069,7 +1340,7 @@ export function MapEditorShell() {
         <EditorCanvas
           map={map}
           mode={mode}
-          brushRadius={brushRadius}
+          brushRadius={mode === "proc_brush" ? procBrushRadius : brushRadius}
           surfaceMaterial={shiftPressed ? SURFACE_MATERIAL_GRASS : surfaceMaterial}
           selectedChunkId={selectedChunkId}
           selectedNpcId={selectedNpcId}
@@ -1092,6 +1363,13 @@ export function MapEditorShell() {
             patrol points.
           </span>
         </div>
+
+        <ProceduralMapModal
+          open={generateModalOpen}
+          dirty={dirty}
+          onClose={() => setGenerateModalOpen(false)}
+          onGenerate={handleGenerateMap}
+        />
 
         {mapsModalOpen ? (
           <div

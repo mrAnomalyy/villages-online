@@ -1,26 +1,17 @@
 import { NextResponse } from "next/server";
-import type { MapAsset } from "@villages/shared";
-import { loadPublishedMapAsset, savePublishedMapAsset } from "@villages/world/asset-store";
+import { GatewayMapProxy } from "../../../../lib/gateway-map-proxy";
 
-const gatewayUrl = process.env.INTERNAL_GATEWAY_URL ?? "http://127.0.0.1:4000";
+const proxy = new GatewayMapProxy();
 
-export async function GET(_request: Request, context: { params: Promise<{ mapId: string }> }) {
+export async function GET(
+  _request: Request,
+  context: { params: Promise<{ mapId: string }> }
+): Promise<NextResponse> {
   const { mapId } = await context.params;
 
   try {
-    const gatewayRes = await fetch(`${gatewayUrl}/api/maps/${mapId}`, {
-      cache: "no-store",
-    });
-    if (gatewayRes.ok) {
-      const data = await gatewayRes.json();
-      return NextResponse.json(data);
-    }
-  } catch {
-    // Gateway offline, fallback
-  }
-
-  try {
-    return NextResponse.json(loadPublishedMapAsset(mapId));
+    const map = await proxy.getMap(mapId);
+    return NextResponse.json(map);
   } catch (error) {
     return NextResponse.json(
       { message: error instanceof Error ? error.message : "Map load failed." },
@@ -29,20 +20,15 @@ export async function GET(_request: Request, context: { params: Promise<{ mapId:
   }
 }
 
-export async function PUT(request: Request, context: { params: Promise<{ mapId: string }> }) {
+export async function PUT(
+  request: Request,
+  context: { params: Promise<{ mapId: string }> }
+): Promise<NextResponse> {
   const { mapId } = await context.params;
 
   try {
     const body = (await request.json()) as { map: unknown; action?: string };
-    const parsed = savePublishedMapAsset({
-      ...(body.map as MapAsset),
-      mapId,
-    });
-
-    return NextResponse.json({
-      action: body.action ?? "save",
-      map: parsed,
-    });
+    return NextResponse.json(proxy.saveLocalMap(mapId, body));
   } catch (error) {
     return NextResponse.json(
       { message: error instanceof Error ? error.message : "Map save failed." },

@@ -1,9 +1,9 @@
 "use client";
 
-import { BIOME_PRESETS, type BiomeType, type ProceduralBrushBlendMode } from "@villages/world";
-import { createRandomSeed } from "./procedural-map-modal";
-
-const BIOME_OPTIONS = Object.keys(BIOME_PRESETS) as BiomeType[];
+import type { BiomeType, ProceduralBrushBlendMode } from "@villages/world";
+import { BIOME_OPTIONS, createRandomSeed } from "../lib/seed-utils";
+import type { EditorSnapshot, ProcBrushConfig } from "../store/map-editor-state";
+import type { MapEditorStore } from "../store/map-editor-store";
 
 const BLEND_MODES: Array<{ value: ProceduralBrushBlendMode; label: string }> = [
   { value: "add", label: "Add" },
@@ -13,55 +13,125 @@ const BLEND_MODES: Array<{ value: ProceduralBrushBlendMode; label: string }> = [
 ];
 
 type ProceduralBrushPanelProps = {
-  biome: BiomeType;
-  blendMode: ProceduralBrushBlendMode;
-  effectiveBlendMode: ProceduralBrushBlendMode;
-  altPressed: boolean;
-  radius: number;
-  strength: number;
-  seed: string;
-  worldSpace: boolean;
-  updateWater: boolean;
-  paintSurface: boolean;
-  onBiomeChange: (biome: BiomeType) => void;
-  onBlendModeChange: (blendMode: ProceduralBrushBlendMode) => void;
-  onRadiusChange: (radius: number) => void;
-  onStrengthChange: (strength: number) => void;
-  onSeedChange: (seed: string) => void;
-  onWorldSpaceChange: (worldSpace: boolean) => void;
-  onUpdateWaterChange: (updateWater: boolean) => void;
-  onPaintSurfaceChange: (paintSurface: boolean) => void;
+  store: MapEditorStore;
+  snapshot: EditorSnapshot;
 };
+
+function ProcBrushSlidersAndSeed({
+  config,
+  onChange,
+}: {
+  config: ProcBrushConfig;
+  onChange: (patch: Partial<ProcBrushConfig>) => void;
+}) {
+  return (
+    <>
+      <label>
+        Radius ({config.radius}u)
+        <input
+          type="range"
+          min={4}
+          max={40}
+          step={1}
+          value={config.radius}
+          data-testid="proc-brush-radius"
+          onChange={(event) => onChange({ radius: Number(event.target.value) })}
+        />
+      </label>
+
+      <label>
+        Strength ({Math.round(config.strength * 100)}%)
+        <input
+          type="range"
+          min={0.1}
+          max={1.0}
+          step={0.05}
+          value={config.strength}
+          data-testid="proc-brush-strength"
+          onChange={(event) => onChange({ strength: Number(event.target.value) })}
+        />
+      </label>
+
+      <label>
+        Seed
+        <div className="proc-seed-row">
+          <input
+            type="text"
+            value={config.seed}
+            data-testid="proc-brush-seed"
+            onChange={(event) => onChange({ seed: event.target.value })}
+          />
+          <button
+            type="button"
+            className="secondary-button"
+            data-testid="proc-brush-randomize-seed"
+            onClick={() => onChange({ seed: createRandomSeed() })}
+          >
+            Randomize
+          </button>
+        </div>
+      </label>
+    </>
+  );
+}
+
+function ProcBrushOptions({
+  config,
+  onChange,
+}: {
+  config: ProcBrushConfig;
+  onChange: (patch: Partial<ProcBrushConfig>) => void;
+}) {
+  return (
+    <div className="proc-checkbox-group">
+      <label className="proc-checkbox-row">
+        <input
+          type="checkbox"
+          checked={config.worldSpace}
+          data-testid="proc-brush-world-space"
+          onChange={(event) => onChange({ worldSpace: event.target.checked })}
+        />
+        <span>World-space noise (continuous relief)</span>
+      </label>
+
+      <label className="proc-checkbox-row">
+        <input
+          type="checkbox"
+          checked={config.updateWater}
+          data-testid="proc-brush-update-water"
+          onChange={(event) => onChange({ updateWater: event.target.checked })}
+        />
+        <span>Update water below waterLevel</span>
+      </label>
+
+      <label className="proc-checkbox-row">
+        <input
+          type="checkbox"
+          checked={config.paintSurface}
+          data-testid="proc-brush-paint-surface"
+          onChange={(event) => onChange({ paintSurface: event.target.checked })}
+        />
+        <span>Auto-paint surface materials</span>
+      </label>
+    </div>
+  );
+}
 
 /**
  * Toolbar panel for configuring the procedural biome terrain brush (Scenario 3).
  */
-export function ProceduralBrushPanel({
-  biome,
-  blendMode,
-  effectiveBlendMode,
-  altPressed,
-  radius,
-  strength,
-  seed,
-  worldSpace,
-  updateWater,
-  paintSurface,
-  onBiomeChange,
-  onBlendModeChange,
-  onRadiusChange,
-  onStrengthChange,
-  onSeedChange,
-  onWorldSpaceChange,
-  onUpdateWaterChange,
-  onPaintSurfaceChange,
-}: ProceduralBrushPanelProps) {
+export function ProceduralBrushPanel({ store, snapshot }: ProceduralBrushPanelProps) {
+  const config = snapshot.procBrushConfig;
+  const effectiveBlendMode = snapshot.effectiveProcBlendMode;
+  const altPressed = snapshot.modifiers.altPressed;
+  const updateConfig = (patch: Partial<ProcBrushConfig>) => store.setProcBrushConfig(patch);
+
   return (
     <div className="compact-panel" data-testid="procedural-brush-panel">
       <div className="panel-row">
         <strong>Procedural Brush</strong>
         <span className="meta">
-          {altPressed && effectiveBlendMode !== blendMode
+          {altPressed && effectiveBlendMode !== config.blendMode
             ? `Alt: ${effectiveBlendMode}`
             : effectiveBlendMode}
         </span>
@@ -70,9 +140,9 @@ export function ProceduralBrushPanel({
       <label>
         Biome
         <select
-          value={biome}
+          value={config.biome}
           data-testid="proc-brush-biome"
-          onChange={(event) => onBiomeChange(event.target.value as BiomeType)}
+          onChange={(event) => updateConfig({ biome: event.target.value as BiomeType })}
         >
           {BIOME_OPTIONS.map((option) => (
             <option key={option} value={option}>
@@ -89,9 +159,9 @@ export function ProceduralBrushPanel({
             <button
               key={item.value}
               type="button"
-              data-active={blendMode === item.value}
+              data-active={config.blendMode === item.value}
               data-testid={`proc-brush-mode-${item.value}`}
-              onClick={() => onBlendModeChange(item.value)}
+              onClick={() => updateConfig({ blendMode: item.value })}
             >
               {item.label}
             </button>
@@ -99,83 +169,8 @@ export function ProceduralBrushPanel({
         </div>
       </div>
 
-      <label>
-        Radius ({radius}u)
-        <input
-          type="range"
-          min={4}
-          max={40}
-          step={1}
-          value={radius}
-          data-testid="proc-brush-radius"
-          onChange={(event) => onRadiusChange(Number(event.target.value))}
-        />
-      </label>
-
-      <label>
-        Strength ({Math.round(strength * 100)}%)
-        <input
-          type="range"
-          min={0.1}
-          max={1.0}
-          step={0.05}
-          value={strength}
-          data-testid="proc-brush-strength"
-          onChange={(event) => onStrengthChange(Number(event.target.value))}
-        />
-      </label>
-
-      <label>
-        Seed
-        <div className="proc-seed-row">
-          <input
-            type="text"
-            value={seed}
-            data-testid="proc-brush-seed"
-            onChange={(event) => onSeedChange(event.target.value)}
-          />
-          <button
-            type="button"
-            className="secondary-button"
-            data-testid="proc-brush-randomize-seed"
-            onClick={() => onSeedChange(createRandomSeed())}
-          >
-            Randomize
-          </button>
-        </div>
-      </label>
-
-      <div className="proc-checkbox-group">
-        <label className="proc-checkbox-row">
-          <input
-            type="checkbox"
-            checked={worldSpace}
-            data-testid="proc-brush-world-space"
-            onChange={(event) => onWorldSpaceChange(event.target.checked)}
-          />
-          <span>World-space noise (continuous relief)</span>
-        </label>
-
-        <label className="proc-checkbox-row">
-          <input
-            type="checkbox"
-            checked={updateWater}
-            data-testid="proc-brush-update-water"
-            onChange={(event) => onUpdateWaterChange(event.target.checked)}
-          />
-          <span>Update water below waterLevel</span>
-        </label>
-
-        <label className="proc-checkbox-row">
-          <input
-            type="checkbox"
-            checked={paintSurface}
-            data-testid="proc-brush-paint-surface"
-            onChange={(event) => onPaintSurfaceChange(event.target.checked)}
-          />
-          <span>Auto-paint surface materials</span>
-        </label>
-      </div>
+      <ProcBrushSlidersAndSeed config={config} onChange={updateConfig} />
+      <ProcBrushOptions config={config} onChange={updateConfig} />
 
       <p className="meta">`Alt` temporarily inverts Add ↔ Carve.</p>
     </div>

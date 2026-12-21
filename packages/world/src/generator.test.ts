@@ -265,8 +265,12 @@ describe("Procedural World & Biome Generator", () => {
       let max = -Infinity;
       for (const row of heights) {
         for (const h of row) {
-          if (h < min) min = h;
-          if (h > max) max = h;
+          if (h < min) {
+            min = h;
+          }
+          if (h > max) {
+            max = h;
+          }
         }
       }
 
@@ -284,8 +288,12 @@ describe("Procedural World & Biome Generator", () => {
       let max = -Infinity;
       for (const row of heights) {
         for (const h of row) {
-          if (h < min) min = h;
-          if (h > max) max = h;
+          if (h < min) {
+            min = h;
+          }
+          if (h > max) {
+            max = h;
+          }
         }
       }
 
@@ -303,8 +311,12 @@ describe("Procedural World & Biome Generator", () => {
       let max = -Infinity;
       for (const row of heights) {
         for (const h of row) {
-          if (h < min) min = h;
-          if (h > max) max = h;
+          if (h < min) {
+            min = h;
+          }
+          if (h > max) {
+            max = h;
+          }
         }
       }
 

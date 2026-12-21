@@ -4,8 +4,7 @@ import express from "express";
 import type { Pool } from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MapAsset } from "@villages/shared";
-import type { MapSummary } from "./maps";
-import { createMapsRouter } from "./maps";
+import { createMapsRouter, type MapSummary } from "./maps";
 
 describe("Maps API (/api/maps)", () => {
   let server: http.Server;

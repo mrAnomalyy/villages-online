@@ -1,9 +1,4 @@
-import type {
-  CharacterBodyType,
-  EntitySnapshot,
-  MapNpcDefinition,
-  Vector3Like,
-} from "@villages/shared";
+import type { CharacterBodyType, MapNpcDefinition, Vector3Like } from "@villages/shared";
 
 export type PlayerEntity = {
   id: string;
@@ -49,26 +44,3 @@ export type WanderingNpcEntity = NpcBaseEntity & {
 export type NpcEntity = StandingNpcEntity | PatrolNpcEntity | WanderingNpcEntity;
 
 export type NpcDefinition = MapNpcDefinition;
-
-export function toSnapshot(entity: PlayerEntity | NpcEntity): EntitySnapshot {
-  if ("playerId" in entity) {
-    return {
-      id: entity.id,
-      kind: "player",
-      label: entity.label,
-      bodyType: entity.bodyType,
-      position: entity.position,
-      velocityY: entity.velocityY,
-      chunkId: "",
-    };
-  }
-
-  return {
-    id: entity.id,
-    kind: "npc",
-    label: entity.label,
-    position: entity.position,
-    velocityY: entity.velocityY,
-    chunkId: "",
-  };
-}

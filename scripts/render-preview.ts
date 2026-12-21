@@ -25,7 +25,9 @@ function renderMapToImage(map: MapAsset, outPath: string) {
   for (let cz = minZ; cz <= maxZ; cz++) {
     for (let cx = minX; cx <= maxX; cx++) {
       const chunk = chunkMap.get(`${cx}:${cz}`);
-      if (!chunk) continue;
+      if (!chunk) {
+        continue;
+      }
       const chunkPixelOffsetX = (cx - minX) * res;
       const chunkPixelOffsetZ = (maxZ - cz) * res;
 

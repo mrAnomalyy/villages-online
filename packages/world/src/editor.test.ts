@@ -186,7 +186,9 @@ describe("editor map mutations", () => {
     map = {
       ...map,
       chunks: map.chunks.map((c) => {
-        if (c.id !== "0:0") return c;
+        if (c.id !== "0:0") {
+          return c;
+        }
         const heights = c.heights.map((row, r) => row.map((_, col) => 5 + r * 0.1 + col * 0.05));
         return { ...c, heights };
       }),
@@ -254,7 +256,9 @@ describe("editor map mutations", () => {
     map = {
       ...map,
       chunks: map.chunks.map((c) => {
-        if (c.id !== "0:0") return c;
+        if (c.id !== "0:0") {
+          return c;
+        }
         const heights = c.heights.map((row) => {
           const nextRow = [...row];
           nextRow[res - 1] = 12.5;

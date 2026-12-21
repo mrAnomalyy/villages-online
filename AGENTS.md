@@ -65,6 +65,8 @@ yarn format
 
 ## 4. Architectural Rules & Technical Conventions
 
+See **Section 12 (Coding Standards & OOP Architecture)** for mandatory code readability, size limits, ESLint rules, and OOP design conventions across all workspaces.
+
 ### 4.1. Coordinate Systems & Babylon.js Meshes
 
 - **Coordinate System**: Left-handed 3D Cartesian coordinates (`X` is right, `Y` is up, `Z` is forward/depth).
@@ -315,3 +317,53 @@ Agents must adhere strictly to these operational rules:
      - Check listening ports (e.g. `lsof -i :3000 -i :3001 -i :4000 -i :4321`) to ensure no orphan Node or Chromium processes remain bound to local ports.
 4. **No Watch Flags in Background**:
    - Never run `vitest --watch`, `jest --watch`, `next dev` without explicit need, or any file watcher in background tasks. Always use single-run commands (`vitest run`, `yarn build`, `yarn test`).
+
+---
+
+## 12. Coding Standards & OOP Architecture
+
+All production code in `apps/` and `packages/` must be concise, human-readable, and structured around pragmatic TypeScript OOP. These standards are enforced by ESLint (`eslint.config.mjs`), Prettier (`.prettierrc.json`), and `.editorconfig`.
+
+### 12.1. Core Principles
+
+- **KISS**: Prefer the simplest clear design. If a method cannot be summarized in one sentence, split it.
+- **DRY**: Extract shared logic on 2+ real repetitions of the same business rule or algorithm. Avoid coupling unrelated code that merely looks similar.
+- **YAGNI**: No speculative abstractions, unused flags, dead helpers, or commented-out blocks.
+- **Top-down readability**: Public API and high-level orchestration appear at the top of a class or module; private implementation helpers follow below.
+- **Guard clauses**: Use early `return` / `continue` instead of deep `if`/`else` nesting.
+- **No magic numbers**: Give named constants or `readonly` fields to physics values, limits, distances, delays, TTLs, and default coordinates.
+
+### 12.2. Size & Complexity Limits (ESLint-Enforced)
+
+- **File**: target ≤ 250 lines; hard max **300** non-blank, non-comment lines.
+- **Function / method**: target ≤ 30–40 lines; hard max **50** lines in `.ts`, **85** lines in `.tsx` components.
+- **Nesting depth**: max **3**.
+- **Parameters**: max **4** (use a typed options/config object or constructor DI for more).
+- **Cyclomatic complexity**: max **12**.
+- **Classes per file**: max **1** primary class per file.
+- **React component props**: target ≤ 6–8 props (pass a store/controller or structured config instead of long prop lists).
+
+### 12.3. TypeScript OOP Standards
+
+- **Classes for stateful/lifecycle/domain logic**: Use classes with explicit `public`/`protected`/`private`/`readonly` member accessibility (constructors omit `public`) and deterministic `dispose()` / `stop()` methods for resources (timers, sockets, DOM listeners, Babylon objects).
+- **Interfaces WITHOUT `I` prefix**: Describe contracts and DI boundaries with plain `PascalCase` names (`RateLimiter`, `Noise2D`, `CharacterRepository`, `BiomeStrategy`, `EditorTool`, `NpcBehaviorStrategy`). ESLint forbids `I[A-Z]` prefixes on interfaces.
+- **Constructor Dependency Injection**: Pass repositories, stores, loggers, and strategies via constructors instead of reading module-level singletons.
+- **Inheritance vs composition**: Use `abstract class` / `extends` only for genuine _is-a_ relationships and shared lifecycle/Template Method skeletons (max depth 2–3). Prefer composition everywhere else.
+- **Polymorphism over type switches**: Replace `switch` / `if-else` chains on discriminated type tags (`biome`, `toolMode`, `behavior.type`, `channel`, `transaction.type`) with Strategy, Command, or Registry patterns.
+- **Method & function overloads**: Use concise TypeScript overloads (max 2–3 clear signatures) when one logical operation naturally accepts distinct argument forms (e.g., `world.getChunk(id: string)` / `world.getChunk(chunkX: number, chunkZ: number)`, typed `socket.on(event, handler)`).
+- **Pragmatic boundaries**: Keep wire/JSON DTOs in `@villages/shared` as flat `interface`/`type` definitions. Do not wrap pure math helpers in single-static-method classes.
+
+### 12.4. Layer Conventions
+
+- **`packages/shared`**: Domain-split modules (`auth.ts`, `world.ts`, `protocol.ts`, `constants.ts`, `chat.ts`) with `ChatChannelRegistry` as the single source of truth for chat parsing, prefix detection, and formatting.
+- **`packages/world`**: `WorldMap` and `TerrainChunk` domain classes, `noise/` and `biomes/` strategy modules, `BaseTerrainBrush` hierarchy, `ChunkEdgeBlender`, `NpcCatalog`, `CommandHistory`, `TerrainSceneController`, `BabylonViewportController`, and lazy `MapAssetStore`.
+- **`apps/gateway` & `apps/realm`**: Layered `Router -> Middleware -> Service -> Repository` architecture. Realm encapsulates physics/AI/AoI in `WorldSimulation`, chat in `ChatDispatcher`, and lifecycle in `RealmServer`. Zero top-level side effects (no DB/Redis/socket/timer startup on module import).
+- **`apps/web` & `apps/editor`**: React components are a thin presentation layer subscribing to Store classes via `useSyncExternalStore`. Babylon.js rendering, camera, input, hotkeys, WebSocket, and HTTP logic live in TypeScript controller/client classes.
+
+### 12.5. Unified Quality Gate
+
+Run the unified check command before committing:
+
+```bash
+yarn check   # format:check && lint && typecheck && test
+```

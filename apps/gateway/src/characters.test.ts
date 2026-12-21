@@ -4,8 +4,7 @@ import express from "express";
 import type { Pool } from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { hashToken } from "./auth";
-import type { CharacterProfile } from "./characters";
-import { createCharactersRouter } from "./characters";
+import { createCharactersRouter, type CharacterProfile } from "./characters";
 
 describe("Characters API (/api/characters)", () => {
   let server: http.Server;
